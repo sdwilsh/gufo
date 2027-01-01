@@ -50,6 +50,14 @@ inline std::string Reason(int status) {
   }
 }
 
+struct AnsweredInstead : std::runtime_error {
+  explicit AnsweredInstead(server::HttpResponse answer)
+      : std::runtime_error("answered " + std::to_string(answer.status) +
+                           " instead: " + answer.body),
+        answer(std::move(answer)) {}
+  server::HttpResponse answer;
+};
+
 /// One call of a route on a complete `host`. A stream runs when it has a
 /// `write`.
 inline std::optional<server::HttpResponse> AskRoute(
@@ -142,7 +150,10 @@ inline std::optional<server::HttpResponse> FindRouteAnswer(
     response->streaming_body =
         [host, request, log = response->stream_log](
             const server::HttpResponse::BodyWriter& write) {
-          *log = *AskRoute(host, request, &write)->stream_log;
+          auto streamed = AskRoute(host, request, &write);
+          if (!streamed->stream_log)
+            throw AnsweredInstead(std::move(*streamed));
+          *log = *streamed->stream_log;
         };
   return response;
 }

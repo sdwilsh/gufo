@@ -3,7 +3,7 @@
 
 use crate::ffi::GufoApiCancel;
 use crate::host::Host;
-use crate::tests::{refuse_each, table};
+use crate::tests::{Server, refuse_each, table};
 use gufo_audio::speech::Fault;
 use gufo_audio::{
     Conditioning, GufoAudioService, Mode, Presets, Started, Synthesis, SynthesisRunner, Variant,
@@ -15,6 +15,7 @@ use gufo_audio_model::{
 use gufo_ffi::testing::refuse_nth;
 use gufo_serve_host::{GufoServeBytes, ServedNames};
 use std::ffi::c_void;
+use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -24,6 +25,7 @@ static AUDIO: [f32; 2_000] = [0.25; 2_000];
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 /// The model fails after its audio.
 static FAILS: AtomicBool = AtomicBool::new(false);
+static FAILS_FIRST: AtomicBool = AtomicBool::new(false);
 /// The tests share the model's switches.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -42,11 +44,15 @@ unsafe extern "C" fn speak(
     // SAFETY: the route lends both for the call.
     let (events, out) = unsafe { (&*events, &*out) };
     let failed = || {
-        let failure = GufoAudioModelFailure { kind: REFUSED, message: GufoServeBytes::EMPTY };
+        let message = GufoServeBytes::new(b"busy");
+        let failure = GufoAudioModelFailure { kind: REFUSED, message };
         // SAFETY: as above.
         unsafe { (out.failed)(out.out, &raw const failure) };
         false
     };
+    if FAILS_FIRST.load(Ordering::SeqCst) {
+        return failed();
+    }
     if let Some(on_audio) = events.on_audio {
         for half in AUDIO.chunks(1_000) {
             // SAFETY: as above, with samples that live on.
@@ -140,6 +146,68 @@ fn with_host<R>(test: impl FnOnce(&Host) -> R) -> R {
     drop(service);
     assert_eq!(OPEN.load(Ordering::SeqCst), 0, "a request kept the model");
     result
+}
+
+fn over_http<R>(test: impl FnOnce(&Server) -> R) -> R {
+    let service = service();
+    let server = Server::speaking(&[], |_| {}, &raw const service);
+    let result = test(&server);
+    drop(server);
+    drop(service);
+    assert_eq!(OPEN.load(Ordering::SeqCst), 0, "a request kept the model");
+    result
+}
+
+fn post(server: &Server, input: &str, format: &str) -> (String, String) {
+    let body = format!(r#"{{"model":"tts","input":"{input}","response_format":"{format}"}}"#);
+    let length = body.len();
+    let mut reply = Vec::new();
+    let mut stream = server.send(&format!(
+        "POST /v1/audio/speech HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\
+         Content-Length: {length}\r\n\r\n{body}"
+    ));
+    stream.read_to_end(&mut reply).unwrap();
+    let reply = String::from_utf8_lossy(&reply);
+    let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+    (head.to_owned(), body.to_owned())
+}
+
+const PCM: &str = "pcm";
+const SSE: &str = r#"pcm","stream_format":"sse"#;
+
+#[test]
+fn a_stream_that_fails_before_its_audio_answers_with_the_status() {
+    let _one = ONE_AT_A_TIME.lock().unwrap();
+    over_http(|server| {
+        FAILS_FIRST.store(true, Ordering::SeqCst);
+        let replies = [PCM, SSE].map(|format| post(server, "hi", format));
+        FAILS_FIRST.store(false, Ordering::SeqCst);
+        for (head, body) in replies {
+            assert!(head.starts_with("HTTP/1.1 500 "), "{head}");
+            assert!(head.contains("Content-Type: application/json"), "{head}");
+            let error = r#"{"error":{"message":"busy","type":"invalid_request_error","code":"generation_failed"}}"#;
+            assert_eq!(body, error);
+        }
+    });
+}
+
+#[test]
+fn a_stream_that_fails_after_its_audio_reports_it_in_the_stream() {
+    let _one = ONE_AT_A_TIME.lock().unwrap();
+    over_http(|server| {
+        FAILS.store(true, Ordering::SeqCst);
+        let [(pcm_head, pcm), (sse_head, sse)] =
+            [PCM, SSE].map(|format| post(server, "hi", format));
+        FAILS.store(false, Ordering::SeqCst);
+        assert!(pcm_head.starts_with("HTTP/1.1 200 ") && sse_head.starts_with("HTTP/1.1 200 "));
+        assert!(!pcm.ends_with("0\r\n\r\n"), "a cut body: {pcm:?}");
+        assert!(sse.contains("event: speech.audio.delta\n"), "{sse}");
+        assert!(
+            sse.contains("event: error\ndata: {\"type\":\"error\",\"message\":\"busy\"}"),
+            "{sse}"
+        );
+        assert!(!sse.contains("speech.audio.done") && sse.ends_with("0\r\n\r\n"), "{sse}");
+    });
 }
 
 #[test]

@@ -675,9 +675,11 @@ second can reach it), or whose speech ends (EOS or
 `max_new_tokens`) before text it has received; the synthesis thread then
 reports the error itself and closes the socket (1011). Otherwise output
 streaming does not change model prompt construction.
-HTTP/1.1 streams use chunked transfer encoding; failed generation omits the
-terminal chunk so clients can detect truncated audio. SSE also reports an error
-event, while WebSocket speech reports an error without `audio.done`.
+HTTP/1.1 streams use chunked transfer encoding, and their headers wait for the
+first audio: a request that fails before it gets the error status and JSON
+body of a WAV request. Later, failed generation omits the terminal chunk so
+clients can detect truncated audio. SSE also reports an error event, while
+WebSocket speech reports an error without `audio.done`.
 
 Qwen3-ASR serving uses its own model process:
 

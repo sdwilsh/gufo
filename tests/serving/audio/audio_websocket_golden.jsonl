@@ -788,7 +788,7 @@
 {"case":"tts.stream_failure","dir":"in","text":"{\"type\":\"session.config\",\"response_format\":\"pcm\",\"stream_audio\":true,\"split_granularity\":\"sentence\"}"}
 {"case":"tts.stream_failure","dir":"in","text":"{\"type\":\"input.text\",\"text\":\"Hello. \"}"}
 {"case":"tts.stream_failure","dir":"out","text":"{\"type\":\"audio.start\",\"utterance_index\":0,\"sentence_index\":0,\"sentence_text\":\"Hello.\",\"format\":\"pcm\",\"sample_rate\":24000}"}
-{"case":"tts.stream_failure","dir":"out","text":"{\"type\":\"error\",\"message\":\"generation_failed\"}"}
+{"case":"tts.stream_failure","dir":"out","text":"{\"type\":\"error\",\"message\":\"{\\\"error\\\":{\\\"message\\\":\\\"scripted failure\\\",\\\"type\\\":\\\"invalid_request_error\\\",\\\"code\\\":\\\"generation_failed\\\"}}\"}"}
 {"case":"tts.stream_failure","dir":"close","code":1011}
 {"case":"tts.stream_failure_after_audio","dir":"in","text":"{\"type\":\"session.config\",\"response_format\":\"pcm\",\"stream_audio\":true,\"split_granularity\":\"sentence\"}"}
 {"case":"tts.stream_failure_after_audio","dir":"in","text":"{\"type\":\"input.text\",\"text\":\"Hello. \"}"}
@@ -799,7 +799,7 @@
 {"case":"tts.buffered_failure","dir":"in","text":"{\"type\":\"session.config\",\"response_format\":\"pcm\",\"split_granularity\":\"sentence\"}"}
 {"case":"tts.buffered_failure","dir":"in","text":"{\"type\":\"input.text\",\"text\":\"Hello. \"}"}
 {"case":"tts.buffered_failure","dir":"out","text":"{\"type\":\"audio.start\",\"utterance_index\":0,\"sentence_index\":0,\"sentence_text\":\"Hello.\",\"format\":\"pcm\",\"sample_rate\":24000}"}
-{"case":"tts.buffered_failure","dir":"out","text":"{\"type\":\"error\",\"message\":\"generation_failed\"}"}
+{"case":"tts.buffered_failure","dir":"out","text":"{\"type\":\"error\",\"message\":\"{\\\"error\\\":{\\\"message\\\":\\\"scripted failure\\\",\\\"type\\\":\\\"invalid_request_error\\\",\\\"code\\\":\\\"generation_failed\\\"}}\"}"}
 {"case":"tts.buffered_failure","dir":"close","code":1011}
 {"case":"tts.wav_failure","dir":"in","text":"{\"type\":\"session.config\",\"split_granularity\":\"sentence\"}"}
 {"case":"tts.wav_failure","dir":"in","text":"{\"type\":\"input.text\",\"text\":\"Hello. \"}"}

@@ -1175,15 +1175,10 @@ void ServiceReplies(const fs::path& base) {
           "answer", "/v1/audio/speech",
           R"({"model":"tts-test-with-a-long-name","input":"a","voice":"ryan",)" +
               std::string(format) + "}");
-      const std::string broken =
+      served.Post(
+          "broken", "/v1/audio/speech",
           R"({"model":"tts-test-with-a-long-name","input":"broken","voice":"ryan",)" +
-          std::string(format) + "}";
-      if (format != R"("response_format":"pcm")") {
-        served.Post("broken", "/v1/audio/speech", broken);
-        continue;
-      }
-      // Raw audio has no place for an error, so the server cuts the reply.
-      served.Cut("broken raw audio", "/v1/audio/speech", broken);
+              std::string(format) + "}");
     }
     served.Post("cut body", "/v1/audio/speech", "{");
     served.Get("/v1/audio/speech/stream");

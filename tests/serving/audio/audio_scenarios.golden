@@ -581,44 +581,44 @@ cancelled: 499 Client Closed Request
   log: 
   asked: nothing
 pcm cancelled: 200 OK {Content-Type: audio/pcm} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
-  body: 
-  log:  stream: model=first stream=pcm audio_ms=0 synthesis_ms=N code='cancelled' sent=0
+  body: <threw answered 499 instead: {"error":{"message":"audio generation cancelled","type":"invalid_request_error","code":"cancelled"}}>
+  log:  stream:  code='' sent=0
   asked: nothing
 a failure: 500 Internal Server Error
   body: {"error":{"message":"runner failed","type":"invalid_request_error","code":"generation_failed"}}
   log: 
   asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
 a failure, pcm: 200 OK {Content-Type: audio/pcm} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
-  body: 
-  log:  stream: model=first stream=pcm audio_ms=0 synthesis_ms=N code='generation_failed' sent=0
+  body: <threw answered 500 instead: {"error":{"message":"runner failed","type":"invalid_request_error","code":"generation_failed"}}>
+  log:  stream:  code='' sent=0
   asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
 a failure, sse: 200 OK {Content-Type: text/event-stream} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
-  body: event: error\ndata: {"type":"error","message":"runner failed"}\n\n
-  log:  stream: model=first stream=sse audio_ms=0 synthesis_ms=N code='generation_failed' sent=1
+  body: <threw answered 500 instead: {"error":{"message":"runner failed","type":"invalid_request_error","code":"generation_failed"}}>
+  log:  stream:  code='' sent=0
   asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
 a failure without a text: 500 Internal Server Error
   body: {"error":{"message":"","type":"invalid_request_error","code":"generation_failed"}}
   log: 
   asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
 a failure without a text, pcm: 200 OK {Content-Type: audio/pcm} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
-  body: 
-  log:  stream: model=first stream=pcm audio_ms=0 synthesis_ms=N code='generation_failed' sent=0
+  body: <threw answered 500 instead: {"error":{"message":"","type":"invalid_request_error","code":"generation_failed"}}>
+  log:  stream:  code='' sent=0
   asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
 a failure without a text, sse: 200 OK {Content-Type: text/event-stream} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
-  body: event: error\ndata: {"type":"error","message":""}\n\n
-  log:  stream: model=first stream=sse audio_ms=0 synthesis_ms=N code='generation_failed' sent=1
+  body: <threw answered 500 instead: {"error":{"message":"","type":"invalid_request_error","code":"generation_failed"}}>
+  log:  stream:  code='' sent=0
   asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
 another rate: 500 Internal Server Error
   body: {"error":{"message":"TTS provider returned an invalid synthesis result","type":"invalid_request_error","code":"invalid_audio"}}
   log: 
   asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
 another rate, pcm: 200 OK {Content-Type: audio/pcm} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
-  body: 
-  log:  stream: model=first stream=pcm audio_ms=0 synthesis_ms=N code='invalid_audio' sent=0
+  body: <threw answered 500 instead: {"error":{"message":"TTS provider returned an invalid synthesis result","type":"invalid_request_error","code":"invalid_audio"}}>
+  log:  stream:  code='' sent=0
   asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
 another rate, sse: 200 OK {Content-Type: text/event-stream} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
-  body: event: error\ndata: {"type":"error","message":"TTS provider returned an invalid synthesis result"}\n\n
-  log:  stream: model=first stream=sse audio_ms=0 synthesis_ms=N code='invalid_audio' sent=1
+  body: <threw answered 500 instead: {"error":{"message":"TTS provider returned an invalid synthesis result","type":"invalid_request_error","code":"invalid_audio"}}>
+  log:  stream:  code='' sent=0
   asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
 a runner that throws: threw runner threw
   asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1

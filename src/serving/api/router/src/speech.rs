@@ -3,7 +3,7 @@
 use crate::app::Call;
 use crate::host::{Host, Raised};
 use crate::json;
-use crate::reply::{Answer, Answered, Ended, Stream, Write};
+use crate::reply::{Answer, Answered, Broken, Ended, Stream, Write};
 use gufo_audio::speech::{Fault, Flight, Format, Reply, Speaker, Speech};
 use gufo_http_server::Delivered;
 
@@ -18,10 +18,6 @@ fn refused(fault: &Fault) -> Result<Answer, Raised> {
         Ok(Reply { status, code, message }) => error(status, &message, code),
         Err(message) => Err(Raised(message.into())),
     }
-}
-
-fn raised(fault: &Fault) -> Raised {
-    Raised(fault.reply().map_or_else(|message| message.into(), |reply| reply.message.into_owned()))
 }
 
 fn voices(speaker: Speaker<'_>) -> Result<Answer, Raised> {
@@ -92,9 +88,13 @@ fn streamed<'a>(speaker: Speaker<'a>, speech: Speech<'a>, call: &'a Call<'a>) ->
     let flight = speech.admit();
     let delivered = delivery(&flight);
     let run = move |write: &mut Write<'_>| {
-        let end = speech
-            .stream(&flight, &|| call.cancel.is_cancelled(), write)
-            .map_err(|fault| raised(&fault))?;
+        let end =
+            speech.stream(&flight, &|| call.cancel.is_cancelled(), write).map_err(|fault| {
+                match refused(&fault) {
+                    Ok(answer) => Broken::Instead(Box::new(answer)),
+                    Err(raised) => Broken::Raised(raised),
+                }
+            })?;
         let mut details = model(speaker);
         details.extend_from_slice(
             format!(" stream={name} audio_ms={} synthesis_ms={}", end.audio_ms, end.synthesis_ms)
@@ -108,7 +108,7 @@ fn streamed<'a>(speaker: Speaker<'a>, speech: Speech<'a>, call: &'a Call<'a>) ->
             ("Cache-Control", b"no-cache".to_vec()),
             ("X-Gufo-TTS-Backend", speaker.backend().to_vec()),
         ],
-        stream: Some(Stream { events, defer: false, run: Box::new(run) }),
+        stream: Some(Stream { events, defer: true, run: Box::new(run) }),
         delivered: Some(delivered),
         ..Answer::ok(Vec::new())
     }

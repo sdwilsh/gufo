@@ -9,6 +9,7 @@ use crate::ffi::{
 };
 use crate::host::{Host, Raised, bytes, view};
 use crate::reply::{Answer, Answered};
+use gufo_audio::GufoAudioService;
 use gufo_decision::GufoDecisionService;
 use gufo_embed::{Capability, GufoEmbedService, Prompts, Service};
 use gufo_embedding_request::GufoEmbeddingOptions;
@@ -248,11 +249,21 @@ impl Server {
 
     /// A server that also has the routes `extra`.
     pub fn open(extra: &[Entry], configure: impl FnOnce(&mut GufoHttpServerConfig)) -> Self {
+        Self::speaking(extra, configure, std::ptr::null())
+    }
+
+    /// As `open`, with the speech service `speech`, which outlives the server.
+    pub fn speaking(
+        extra: &[Entry],
+        configure: impl FnOnce(&mut GufoHttpServerConfig),
+        speech: *const GufoAudioService,
+    ) -> Self {
         let gate = Arc::new(Gate::default());
         let table = GufoApiHost {
             device_lost: Some(gate_lost),
             log_enabled: Some(log_all),
             log_request: Some(gate_record),
+            speech,
             ..table(Arc::as_ptr(&gate).cast_mut().cast())
         };
         let address = "127.0.0.1";

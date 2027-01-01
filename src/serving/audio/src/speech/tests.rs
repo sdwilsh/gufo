@@ -595,3 +595,22 @@ fn a_stream_whose_end_event_is_not_sent_counts_as_cancelled() {
     drop(flight);
     assert_eq!(outcomes(&service), [Some(0.0), Some(0.0), Some(1.0)]);
 }
+
+#[test]
+fn a_stream_that_fails_before_its_first_audio_gives_back_its_fault() {
+    let end = |cancelled: bool| {
+        let model = model(Err((REFUSED, "busy")));
+        let service = service(Some(table(&model)));
+        let body = preset_body("it", r#","response_format":"pcm","stream_format":"sse""#);
+        let speech = Speaker::of(&service).unwrap().read(body.as_bytes()).unwrap();
+        let mut written = 0;
+        let streamed = speech.stream(&speech.admit(), &|| cancelled, &mut |_| {
+            written += 1;
+            true
+        });
+        (streamed.map(drop), written)
+    };
+    let failed = Fault::Failed { code: "generation_failed", message: "busy".into() };
+    assert_eq!(end(false), (Err(failed), 0));
+    assert_eq!(end(true), (Err(Fault::Cancelled), 0));
+}

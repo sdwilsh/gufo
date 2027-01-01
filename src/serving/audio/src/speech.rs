@@ -460,7 +460,9 @@ impl Speech<'_> {
         Ok(Spoken { wav, codec_steps, audio_ms, synthesis_ms: started.elapsed().as_millis() })
     }
 
-    /// Speaks into `write`, which returns false once the client has left.
+    /// Speaks into `write`, which returns false once the client has left. A
+    /// fault before the first write comes back as `Err`; after it, the stream
+    /// reports it where it can.
     pub fn stream(
         &self,
         flight: &Flight,
@@ -475,6 +477,7 @@ impl Speech<'_> {
             write: Mutex::new(write),
             samples: AtomicUsize::new(0),
             disconnected: AtomicBool::new(false),
+            began: AtomicBool::new(false),
             refused: Mutex::default(),
         };
         let mut end = Streamed::default();
@@ -487,6 +490,7 @@ impl Speech<'_> {
         if refused.is_some() {
             flight.failed();
         }
+        let invalid = refused == Some(Refused::Invalid);
         match ended {
             Ok(()) if events => {
                 let done = b"event: speech.audio.done\ndata: {\"type\":\"speech.audio.done\"}\n\n";
@@ -494,8 +498,16 @@ impl Speech<'_> {
                 stream.disconnected.fetch_or(!sent, Ordering::AcqRel);
             }
             Ok(()) => {}
+            Err(fault) if !stream.began.load(Ordering::Acquire) => {
+                return Err(match fault {
+                    Fault::Failed { .. } if invalid => {
+                        Fault::Failed { code: "invalid_audio", message: INVALID_AUDIO.into() }
+                    }
+                    Fault::Failed { .. } if stream.cancelled() => Fault::Cancelled,
+                    fault => fault,
+                });
+            }
             Err(Fault::Failed { code, message }) => {
-                let invalid = refused == Some(Refused::Invalid);
                 end.error = Some(match () {
                     () if invalid => "invalid_audio",
                     () if code == "invalid_audio" => code,
@@ -600,12 +612,14 @@ struct Stream<'c, 'w> {
     write: Mutex<&'w mut Write<'w>>,
     samples: AtomicUsize,
     disconnected: AtomicBool,
+    began: AtomicBool,
     /// Why the last samples have no encoding.
     refused: Mutex<Option<Refused>>,
 }
 
 impl Stream<'_, '_> {
     fn write(&self, bytes: &[u8]) -> bool {
+        self.began.store(true, Ordering::Release);
         (self.write.lock().unwrap_or_else(PoisonError::into_inner))(bytes)
     }
 }

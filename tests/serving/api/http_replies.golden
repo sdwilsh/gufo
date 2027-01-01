@@ -4694,8 +4694,18 @@ Date: <date>\r\n
 \x01\xc0\xff\x7f\r\n
 0\r\n
 \r\n
---- broken raw audio
-cut
+--- broken: POST /v1/audio/speech
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6347\r\n
+Content-Length: 94\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"speech broke","type":"invalid_request_error","code":"generation_failed"}}
 --- answer: POST /v1/audio/speech
 HTTP/1.1 200 OK\r\n
 Access-Control-Allow-Origin: *\r\n
@@ -4727,25 +4737,17 @@ data: {"type":"speech.audio.done"}\n
 0\r\n
 \r\n
 --- broken: POST /v1/audio/speech
-HTTP/1.1 200 OK\r\n
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-Content-Type: text/event-stream\r\n
-Cache-Control: no-cache\r\n
-X-Gufo-Tts-Backend: native-hip\r\n
 X-Request-Id: r6349\r\n
+Content-Length: 94\r\n
 Connection: close\r\n
-Transfer-Encoding: chunked\r\n
 Date: <date>\r\n
 \r\n
-3E\r\n
-event: error\n
-data: {"type":"error","message":"speech broke"}\n
-\n
-\r\n
-0\r\n
-\r\n
+{"error":{"message":"speech broke","type":"invalid_request_error","code":"generation_failed"}}
 --- cut body: POST /v1/audio/speech
 HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
@@ -11201,25 +11203,17 @@ Date: <date>\r\n
 \r\n
 {"error":{"message":"'response_format' must be 'wav' or 'pcm'","type":"invalid_request_error","code":"invalid_response_format"}}
 --- "input":"a","voice":"narrator","stream_format":"sse": POST /v1/audio/speech
-HTTP/1.1 200 OK\r\n
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-Content-Type: text/event-stream\r\n
-Cache-Control: no-cache\r\n
-X-Gufo-Tts-Backend: native-hip\r\n
 X-Request-Id: r6772\r\n
+Content-Length: 262\r\n
 Connection: close\r\n
-Transfer-Encoding: chunked\r\n
 Date: <date>\r\n
 \r\n
-E6\r\n
-event: error\n
-data: {"type":"error","message":"speaker=narrator language=italian instruct= reference=2@24000x1 Ciao. embedding=0 tokens=3000 sample=1 seed=42 top_k=50 temperature=0.9 top_p=1 predictor=1,50,0.9,1 repetition=1.05"}\n
-\n
-\r\n
-0\r\n
-\r\n
+{"error":{"message":"speaker=narrator language=italian instruct= reference=2@24000x1 Ciao. embedding=0 tokens=3000 sample=1 seed=42 top_k=50 temperature=0.9 top_p=1 predictor=1,50,0.9,1 repetition=1.05","type":"invalid_request_error","code":"generation_failed"}}
 --- another model: POST /v1/audio/speech
 HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
@@ -11311,25 +11305,17 @@ Date: <date>\r\n
 \r\n
 {"error":{"message":"Qwen3-TTS produced invalid audio","type":"invalid_request_error","code":"invalid_audio"}}
 --- "voice":"narrator","input":"not a number","response_format":"pcm","stream_format":"sse": POST /v1/audio/speech
-HTTP/1.1 200 OK\r\n
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-Content-Type: text/event-stream\r\n
-Cache-Control: no-cache\r\n
-X-Gufo-Tts-Backend: native-hip\r\n
 X-Request-Id: r6780\r\n
+Content-Length: 110\r\n
 Connection: close\r\n
-Transfer-Encoding: chunked\r\n
 Date: <date>\r\n
 \r\n
-52\r\n
-event: error\n
-data: {"type":"error","message":"Qwen3-TTS produced invalid audio"}\n
-\n
-\r\n
-0\r\n
-\r\n
+{"error":{"message":"Qwen3-TTS produced invalid audio","type":"invalid_request_error","code":"invalid_audio"}}
 --- "voice":"narrator","input":"no sample rate","response_format":"wav": POST /v1/audio/speech
 HTTP/1.1 500 Internal Server Error\r\n
 Content-Type: application/json\r\n

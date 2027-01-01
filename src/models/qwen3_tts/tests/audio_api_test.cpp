@@ -6,6 +6,7 @@
 #include <future>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <ranges>
 #include <semaphore>
 #include <string>
@@ -123,6 +124,19 @@ HttpResponse Send(TtsService& service, std::string method, std::string path,
           .is_cancelled = {},
       },
       service);
+}
+
+std::optional<HttpResponse> StreamInto(const HttpResponse& response,
+                                       std::string* body) {
+  try {
+    response.streaming_body([&](std::string_view bytes) {
+      body->append(bytes);
+      return true;
+    });
+  } catch (const gufo::test::AnsweredInstead& instead) {
+    return instead.answer;
+  }
+  return std::nullopt;
 }
 
 bool HasHeader(const HttpResponse& response, std::string_view name,
@@ -446,18 +460,11 @@ void TestInvalidWaveform() {
               R"({"model":"qwen3-tts","input":"x","voice":"vivian","response_format":"pcm","stream_format":")") +
               format + "\"}");
       std::string body;
-      response.streaming_body([&](std::string_view bytes) {
-        body.append(bytes);
-        return true;
-      });
-      Check(response.stream_log->error_code == "invalid_audio",
-            "nonfinite streaming samples report invalid audio");
-      Check(body.find("speech.audio.delta") == std::string::npos &&
-                body.find("speech.audio.done") == std::string::npos &&
-                (format == std::string_view("sse")
-                     ? body.find("event: error") != std::string::npos
-                     : body.empty()),
-            "invalid audio never becomes PCM or a successful terminal event");
+      const auto instead = StreamInto(response, &body);
+      Check(instead && instead->status == 500 &&
+                instead->body.find("invalid_audio") != std::string::npos &&
+                body.empty(),
+            "nonfinite streaming samples answer 500 before any audio");
     }
   }
 }
