@@ -775,7 +775,8 @@ GufoTtsInput SpeechInput(const ext::SynthesisRequest& request) {
                        .top_p = sampling.top_p,
                        .predictor_temperature = sampling.predictor_temperature,
                        .predictor_top_p = sampling.predictor_top_p,
-                       .repetition_penalty = sampling.repetition_penalty}};
+                       .repetition_penalty = sampling.repetition_penalty},
+          .fit_text_to_max_new_tokens = request.fit_text_to_max_new_tokens};
 }
 
 }  // namespace

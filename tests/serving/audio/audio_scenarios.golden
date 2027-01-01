@@ -666,6 +666,14 @@ speech cut at the request's max_new_tokens, sse: 200 OK {Content-Type: text/even
   body: event: speech.audio.delta\ndata: {"type":"speech.audio.delta","audio":"AcAAAP9/","response_format":"pcm"}\n\nevent: speech.audio.delta\ndata: {"type":"speech.audio.delta","audio":"AcAAAP9/","response_format":"pcm"}\n\nevent: speech.audio.done\ndata: {"type":"speech.audio.done"}\n\n
   log:  stream: model=first stream=sse audio_ms=0 synthesis_ms=N code='' sent=0
   asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+the model bench's request: 200 OK {Content-Type: audio/pcm} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
+  body: \x01\xc0\x00\x00\xff\x7f\x01\xc0\x00\x00\xff\x7f
+  log:  stream: model=first stream=pcm audio_ms=0 synthesis_ms=N code='' sent=0
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1 max_new_tokens=64 fit=0
+the model bench's request without max_new_tokens: 200 OK {Content-Type: audio/pcm} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
+  body: \x01\xc0\x00\x00\xff\x7f\x01\xc0\x00\x00\xff\x7f
+  log:  stream: model=first stream=pcm audio_ms=0 synthesis_ms=N code='max_new_tokens_reached' sent=0
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1 max_new_tokens=3000 fit=1
 === speech server ===
 /health: HTTP/1.1 200 OK {"status":"ok"}
 /v1/models: HTTP/1.1 200 OK {"object":"list","data":[{"id":"qwen3-tts-12hz-1.7b-customvoice","object":"model","created":N,"owned_by":"operator-supplied-qwen","capability":"audio_tts"},{"id":"qwen3-asr-1.7b","object":"model","created":N,"owned_by":"operator-supplied-qwen","capability":"audio_asr"}]}

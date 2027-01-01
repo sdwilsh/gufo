@@ -316,6 +316,10 @@ typedef struct GufoTtsInput {
   GufoServeBytes reference_text;
   bool speaker_embedding_only;
   GufoTtsSampling sampling;
+  /* The speech must end within max_new_tokens: the model also refuses text
+   * that it may not finish speaking. Otherwise max_new_tokens is a cap that
+   * may cut the speech. */
+  bool fit_text_to_max_new_tokens;
 } GufoTtsInput;
 
 typedef enum GufoAudioInput {

@@ -19,7 +19,7 @@ use gufo_ffi::{guard_or, input};
 use gufo_serve_host::{GufoServeBytes, GufoServeWriteFn};
 use gufo_speech_request::{self as speech_request, Conditioning, Options, Rejection};
 use gufo_speech_stream::Service;
-use pieces::Pieces;
+use pieces::{Pieces, Unsplittable};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -107,6 +107,7 @@ pub type Write<'w> = dyn FnMut(&[u8]) -> bool + Send + 'w;
 pub struct Spoken {
     pub wav: Vec<u8>,
     pub codec_steps: usize,
+    pub pieces: usize,
     pub audio_ms: u64,
     pub synthesis_ms: u128,
 }
@@ -114,6 +115,8 @@ pub struct Spoken {
 /// How streamed speech ended.
 #[derive(Debug, Default)]
 pub struct Streamed {
+    /// 0 when it failed.
+    pub pieces: usize,
     pub audio_ms: u64,
     pub synthesis_ms: u128,
     pub error: Option<&'static str>,
@@ -332,7 +335,7 @@ pub struct Speech<'a> {
 impl Speech<'_> {
     /// The request as the model takes it, with `text` for its text. It
     /// borrows from this one.
-    fn input(&self, text: &[u8]) -> GufoTtsInput {
+    fn input(&self, text: &[u8], fit_text_to_max_new_tokens: bool) -> GufoTtsInput {
         let Strings { speaker, language, instruct, reference_text, .. } = &self.strings;
         // A preset carries its reference; otherwise it is the body's.
         let (audio, preset) = match &self.reference {
@@ -366,6 +369,7 @@ impl Speech<'_> {
             reference_text: GufoServeBytes::new(reference_text),
             speaker_embedding_only,
             sampling: sampling(&self.options, &self.speaker.model.defaults),
+            fit_text_to_max_new_tokens,
         }
     }
 
@@ -388,20 +392,18 @@ impl Speech<'_> {
         self.speaker.service.metrics().admit()
     }
 
-    /// Runs the model in its turn. `on_audio` gets samples as they are made,
-    /// `on_result` all of them.
     pub(crate) fn run(
         &self,
         flight: &Flight,
         listener: &dyn Listener,
         streamed: bool,
-    ) -> Result<(), Fault> {
+    ) -> Result<usize, Fault> {
         self.run_with(flight, listener, streamed, false)
     }
 
     /// As `run`, streamed, with the text that `listener` hands over.
     pub(crate) fn run_live(&self, flight: &Flight, listener: &dyn Listener) -> Result<(), Fault> {
-        self.run_with(flight, listener, true, true)
+        self.run_with(flight, listener, true, true).map(drop)
     }
 
     fn run_with(
@@ -410,7 +412,7 @@ impl Speech<'_> {
         listener: &dyn Listener,
         streamed: bool,
         live: bool,
-    ) -> Result<(), Fault> {
+    ) -> Result<usize, Fault> {
         let service = self.speaker.service;
         let call = Running {
             speech: self,
@@ -418,6 +420,7 @@ impl Speech<'_> {
             streamed,
             live,
             short: Cell::new(None),
+            pieces: Cell::new(0),
             tally: Tally::default(),
         };
         let failure = |code: &'static str| match call.short.take() {
@@ -442,7 +445,7 @@ impl Speech<'_> {
         };
         flight.ran(ran, timing);
         match outcome {
-            Outcome::Ok => Ok(()),
+            Outcome::Ok => Ok(call.pieces.get()),
             Outcome::InvalidResult => {
                 Err(Fault::Failed { code: "invalid_audio", message: WRONG_RATE.into() })
             }
@@ -458,11 +461,11 @@ impl Speech<'_> {
     ) -> Result<Spoken, Fault> {
         let started = Instant::now();
         let whole = Whole { cancelled, made: Mutex::default() };
-        match self.run(flight, &whole, false) {
-            Ok(()) => {}
+        let pieces = match self.run(flight, &whole, false) {
+            Ok(pieces) => pieces,
             Err(Fault::Failed { .. }) if cancelled() => return Err(Fault::Cancelled),
             Err(fault) => return Err(fault),
-        }
+        };
         let made = whole.made.into_inner().unwrap_or_else(PoisonError::into_inner);
         let Some(Made { wav, audio_ms, codec_steps }) = made else { return Err(Fault::Raised) };
         let wav = wav.map_err(|refused| {
@@ -474,7 +477,8 @@ impl Speech<'_> {
                 }
             }
         })?;
-        Ok(Spoken { wav, codec_steps, audio_ms, synthesis_ms: started.elapsed().as_millis() })
+        let synthesis_ms = started.elapsed().as_millis();
+        Ok(Spoken { wav, codec_steps, pieces, audio_ms, synthesis_ms })
     }
 
     /// Speaks into `write`, which returns false once the client has left. A
@@ -498,7 +502,12 @@ impl Speech<'_> {
             refused: Mutex::default(),
         };
         let mut end = Streamed::default();
-        let ended = self.run(flight, &stream, true);
+        let ended = self.run(flight, &stream, true).map_err(|fault| match fault {
+            Fault::Rejected { code, message, .. } if stream.began.load(Ordering::Acquire) => {
+                Fault::Failed { code, message: String::from_utf8_lossy(&message).into_owned() }
+            }
+            fault => fault,
+        });
         let refused = *stream.refused.lock().unwrap_or_else(PoisonError::into_inner);
         if refused == Some(Refused::NoMemory) {
             flight.failed();
@@ -509,12 +518,15 @@ impl Speech<'_> {
         }
         let invalid = refused == Some(Refused::Invalid);
         match ended {
-            Ok(()) if events => {
-                let done = b"event: speech.audio.done\ndata: {\"type\":\"speech.audio.done\"}\n\n";
-                let sent = stream.write(done);
-                stream.disconnected.fetch_or(!sent, Ordering::AcqRel);
+            Ok(pieces) => {
+                end.pieces = pieces;
+                if events {
+                    let done =
+                        b"event: speech.audio.done\ndata: {\"type\":\"speech.audio.done\"}\n\n";
+                    let sent = stream.write(done);
+                    stream.disconnected.fetch_or(!sent, Ordering::AcqRel);
+                }
             }
-            Ok(()) => {}
             Err(fault) if !stream.began.load(Ordering::Acquire) => {
                 return Err(match fault {
                     Fault::Failed { .. } if invalid => {
@@ -698,6 +710,7 @@ struct Running<'c, 'a> {
     streamed: bool,
     live: bool,
     short: Cell<Option<Short>>,
+    pieces: Cell<usize>,
     tally: Tally,
 }
 
@@ -710,20 +723,30 @@ impl Request for Running<'_, '_> {
         let text = &self.speech.strings.text;
         self.tally.ran.get_or_init(Instant::now);
         self.tally.add_characters(text);
-        let mut pieces = Pieces::whole(text);
+        let mut pieces = Pieces::whole(text, self.fits());
         let mut joined = Joined::default();
         while let Some(piece) = pieces.pop() {
+            if pieces.past_first() && self.listener.cancelled() {
+                return self.stop(Short::Model(Failure::Failed("cancelled".into())));
+            }
             let heard = match self.speak(pieces.text(&piece)) {
                 Ok(heard) => heard,
+                Err(Failure::TooLong { message, fit }) => match pieces.split(&piece, fit) {
+                    Ok(()) => continue,
+                    Err(Unsplittable) => {
+                        return self.stop(Short::Model(Failure::TooLong { message, fit }));
+                    }
+                },
                 Err(failure) => return self.stop(Short::Model(failure)),
             };
             if heard.cut && self.speech.fit_text_to_max_new_tokens() {
-                return self.stop(Short::Cut(self.cut(&heard)));
+                return self.stop(Short::Cut(self.cut(&heard, &pieces)));
             }
             if heard.no_memory || !joined.add(heard) {
                 return self.stop(Short::Model(Failure::Threw(NO_MEMORY.into())));
             }
         }
+        self.pieces.set(pieces.progress().0);
         let rate = joined.rate();
         if let Some(rate) = rate {
             let _ = self.tally.audio.set((rate, joined.samples.len()));
@@ -739,6 +762,12 @@ impl Request for Running<'_, '_> {
 }
 
 impl Running<'_, '_> {
+    /// Whether the text is fit to max_new_tokens: bounded by what it speaks,
+    /// and split when too long. Live text comes in pieces of its own.
+    fn fits(&self) -> bool {
+        !self.live && self.speech.fit_text_to_max_new_tokens()
+    }
+
     #[allow(unsafe_code)]
     fn speak(&self, text: &[u8]) -> Result<Heard, Failure> {
         let Speech { speaker: Speaker { model, .. }, .. } = self.speech;
@@ -751,7 +780,7 @@ impl Running<'_, '_> {
             next_text: self.live.then_some(next_text),
             on_result,
         };
-        let input = self.speech.input(text);
+        let input = self.speech.input(text, self.fits());
         let streamed = self.tally.streamed.load(Ordering::Acquire);
         set(model.speak).and_then(|speak| {
             // SAFETY: the table's own context, which any thread may use; the
@@ -765,15 +794,19 @@ impl Running<'_, '_> {
         Ok(heard)
     }
 
-    /// Why the speech of `heard` is cut.
-    fn cut(&self, heard: &Heard) -> String {
+    fn cut(&self, heard: &Heard, pieces: &Pieces<'_>) -> String {
         let codec_steps = heard.result.map_or(0, |(_, codec_steps)| codec_steps);
         let samples = heard.samples.len().max(heard.streamed);
         let seconds = samples as f64 / f64::from(self.speech.speaker.service.sample_rate());
-        format!(
+        let mut message = format!(
             "speech reached max_new_tokens ({codec_steps} codec steps, {seconds:.1} s) before it \
              ended"
-        )
+        );
+        let (piece, of) = pieces.progress();
+        if of > 1 {
+            message += &format!("; piece {piece} of {of} is cut");
+        }
+        message
     }
 
     fn stop(&self, short: Short) -> Result<Report, Raised> {

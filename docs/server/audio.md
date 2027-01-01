@@ -168,13 +168,29 @@ curl -s http://127.0.0.1:8080/v1/audio/speech -H 'Content-Type: application/json
 | WebSocket | `GET /v1/audio/speech/stream`: text sent in pieces, audio back as it's made |
 
 `input` is at most 16,384 bytes, and `max_new_tokens` at most 8,192 (3,000 by
-default). Without `max_new_tokens`, speech that reaches the default before it
-ends fails with code `max_new_tokens_reached` instead of returning cut audio.
-A request that sets `max_new_tokens` caps its speech on purpose and gets the
-cut audio. Only `speed: 1.0` is supported. A stream that fails before its
-first audio gets an error status and body, as WAV does. One that fails later
-omits its last chunk, sends an `error` event over SSE, or ends a WebSocket
-without `audio.done`, so a client can tell the audio is cut.
+default). Only `speed: 1.0` is supported.
+
+Without `max_new_tokens`, speech must end within the default 3,000 Qwen3-TTS
+codec steps: 240 s of speech, about 375 text tokens. Longer input is spoken in
+up to 64 generations, split at the ends of sentences where it can be. Speech
+that still reaches the default before it ends fails with 500
+`max_new_tokens_reached` instead of returning cut audio. Speech that needs
+exactly that many steps fails too, because the model ends speech on the step
+after its last.
+
+A request that sets `max_new_tokens` caps its speech on purpose. It is spoken
+in one generation, and speech that reaches the cap comes back cut, as a
+success.
+
+Text that does not fit the model's context with the voice and
+`max_new_tokens` fails with 400 `context_length_exceeded`: with the default,
+when no piece of it fits or it needs more than 64; with the request's own
+`max_new_tokens`, when the whole text does not.
+
+A stream that fails before its first audio gets the error status and JSON body
+of a WAV request. One that fails later omits its last chunk, sends an `error`
+event over SSE, or ends a WebSocket without `audio.done`, so a client can tell
+the audio is cut.
 
 `GET /v1/audio/voices` lists the voices. A cloning model can also offer named
 voices registered at startup, so requests don't upload a clip each time:
@@ -188,8 +204,8 @@ gufo serve tts --model "$BASE_MODEL" \
 `--voice-text` takes the transcript or a file holding it; without one, Gufo
 reads a `.txt` file beside the WAV, else clones from the voice alone.
 `--voice-lang` sets the language a request gets when it names none. A
-transcript that doesn't match its audio is worse than none: synthesis can run
-to `max_new_tokens` and return minutes of noise.
+transcript that doesn't match its audio is worse than none: synthesis can make
+minutes of noise until `max_new_tokens` stops it.
 
 ## Decisions
 

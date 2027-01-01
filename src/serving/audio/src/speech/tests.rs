@@ -37,6 +37,7 @@ struct Asked {
     reference_text: String,
     speaker_embedding_only: bool,
     sampling: GufoTtsSampling,
+    fit_text_to_max_new_tokens: bool,
     streamed: bool,
     /// The text that came while it spoke.
     live: Option<String>,
@@ -47,11 +48,15 @@ struct Model {
     asked: Mutex<Vec<Asked>>,
     /// The rate it answers with, or its failure.
     answer: Result<u32, (u32, &'static str)>,
-    /// Refuses a text of more bytes than the first as too long, with the
-    /// second as its maximum. A byte is a token.
+    /// Refuses a text of more tokens than the first as too long, with the
+    /// second as its maximum. A byte is a token, a `#` ten, and a `@` a
+    /// hundred.
     limit: Option<(usize, usize)>,
-    /// Its speech reaches max_new_tokens.
-    cut: bool,
+    /// Refuses a text of more tokens than this as too long when asked to fit
+    /// it to max_new_tokens, as the runner's speech bound does.
+    speaks: Option<usize>,
+    /// The speech of a text that holds this reaches max_new_tokens.
+    cut: Option<&'static str>,
     taking: Duration,
     sample: f32,
 }
@@ -91,7 +96,13 @@ unsafe extern "C" fn speak(
         unsafe { (out.failed)(out.out, &raw const failure) };
         false
     };
-    let refused = model.limit.filter(|&(longest, _)| asked.len() > longest);
+    let tokens = asked.len() + 9 * asked.matches('#').count() + 99 * asked.matches('@').count();
+    let speaks = model.speaks.filter(|_| request.fit_text_to_max_new_tokens);
+    let refused = model
+        .limit
+        .filter(|&(longest, _)| tokens > longest)
+        .or(speaks.filter(|&most| tokens > most).map(|most| (most, most)));
+    let cut = model.cut.is_some_and(|mark| asked.contains(mark));
     model.asked.lock().unwrap().push(Asked {
         text: asked,
         speaker: text(request.speaker).unwrap(),
@@ -106,12 +117,12 @@ unsafe extern "C" fn speak(
         reference_text: text(request.reference_text).unwrap(),
         speaker_embedding_only: request.speaker_embedding_only,
         sampling: request.sampling,
+        fit_text_to_max_new_tokens: request.fit_text_to_max_new_tokens,
         streamed: events.on_audio.is_some(),
         live,
     });
     std::thread::sleep(model.taking);
     if let Some((_, maximum)) = refused {
-        let tokens = model.asked.lock().unwrap().last().unwrap().text.len();
         let message = format!("{tokens} text tokens, more than the {maximum} of one call");
         return fail(TOO_LONG, &message, tokens, maximum);
     }
@@ -130,7 +141,7 @@ unsafe extern "C" fn speak(
                 sample_count: count,
                 sample_rate,
                 codec_steps: 7,
-                cut: model.cut,
+                cut,
             };
             // SAFETY: as above.
             unsafe { (events.on_result)(events.call, &raw const audio) };
@@ -145,7 +156,8 @@ fn model(answer: Result<u32, (u32, &'static str)>) -> Model {
         asked: Mutex::default(),
         answer,
         limit: None,
-        cut: false,
+        speaks: None,
+        cut: None,
         taking: Duration::ZERO,
         sample: 0.5,
     }
@@ -336,6 +348,7 @@ fn the_model_gets_the_whole_request() {
         reference_text: "ciao".into(),
         speaker_embedding_only: false,
         sampling: DEFAULTS,
+        fit_text_to_max_new_tokens: true,
         streamed: false,
         live: None,
     };
@@ -360,7 +373,8 @@ fn the_model_gets_the_whole_request() {
         predictor_top_p: 0.25,
         repetition_penalty: 3.5,
     };
-    assert_eq!(set, Asked { instruct: "calm".into(), sampling, ..expected });
+    let capped = Asked { fit_text_to_max_new_tokens: false, ..expected };
+    assert_eq!(set, Asked { instruct: "calm".into(), sampling, ..capped });
 }
 
 /// Hands over one text, then ends.
@@ -383,7 +397,7 @@ fn a_live_request_takes_its_text_from_the_listener_alone() {
     live_for(&speech.unwrap(), &Typist(Mutex::new(Some("later".into())))).unwrap();
     let asked = model.asked.lock().unwrap().pop().unwrap();
     assert_eq!((asked.text.as_str(), asked.live.as_deref()), ("", Some("later")));
-    assert!(asked.streamed);
+    assert!(asked.streamed && !asked.fit_text_to_max_new_tokens);
 }
 
 #[test]
@@ -660,7 +674,7 @@ fn text_the_model_takes_none_of_is_refused_with_its_measure() {
 
 #[test]
 fn speech_that_reaches_max_new_tokens_fails_in_every_format() {
-    let model = Model { cut: true, ..model(Ok(RATE)) };
+    let model = Model { cut: Some(""), ..model(Ok(RATE)) };
     let service = service(Some(table(&model)));
     let speaker = Speaker::of(&service).unwrap();
     let message = "speech reached max_new_tokens (7 codec steps, 0.0 s) before it ended";
@@ -690,7 +704,7 @@ fn speech_that_reaches_max_new_tokens_fails_in_every_format() {
 
 #[test]
 fn speech_cut_at_the_requests_own_max_new_tokens_is_returned_in_every_format() {
-    let model = Model { cut: true, ..model(Ok(RATE)) };
+    let model = Model { cut: Some(""), ..model(Ok(RATE)) };
     let service = service(Some(table(&model)));
     let speaker = Speaker::of(&service).unwrap();
     let capped = |format: &str| {
@@ -708,4 +722,185 @@ fn speech_cut_at_the_requests_own_max_new_tokens_is_returned_in_every_format() {
     let asked = model.asked.lock().unwrap();
     assert!(asked.iter().all(|asked| asked.sampling.max_new_tokens == 64), "{asked:?}");
     assert_eq!(outcomes(&service), [Some(3.0), Some(0.0), Some(0.0)], "ok, error, cancelled");
+}
+
+/// Words of 88 bytes, whose middle third weighs 18 tokens more.
+const HEAVY: &str =
+    "One two three four five six. Seven ## nine ten eleven twelve. Thirteen fourteen fifteen.";
+
+fn texts(model: &Model) -> Vec<String> {
+    model.asked.lock().unwrap().iter().map(|asked| asked.text.clone()).collect()
+}
+
+fn body(input: &str, members: &str) -> String {
+    format!(r#"{{"model":"tts","input":"{input}","voice":"it"{members}}}"#)
+}
+
+#[test]
+fn text_that_fits_is_one_call_with_its_own_bytes() {
+    let model = Model { limit: Some((40, 40)), ..model(Ok(RATE)) };
+    let service = service(Some(table(&model)));
+    let speech = Speaker::of(&service).unwrap().read(body("  Hi there.  ", "").as_bytes());
+    let spoken = whole_for(&speech.unwrap(), false).unwrap();
+    assert_eq!((spoken.pieces, spoken.codec_steps), (1, 7));
+    assert_eq!(texts(&model), ["  Hi there.  "]);
+}
+
+#[test]
+fn long_text_is_spoken_in_order_and_only_a_refused_piece_is_split_again() {
+    let model = Model { limit: Some((40, 40)), ..model(Ok(RATE)) };
+    let service = service(Some(table(&model)));
+    let speaker = Speaker::of(&service).unwrap();
+    let spoken = whole_for(&speaker.read(body(HEAVY, "").as_bytes()).unwrap(), false).unwrap();
+    let asked = texts(&model);
+    assert_eq!(
+        asked,
+        [
+            HEAVY,
+            "One two three four five six.",
+            "Seven ## nine ten eleven twelve.",
+            "Seven ## nine ten",
+            "eleven twelve.",
+            "Thirteen fourteen fifteen."
+        ]
+    );
+    let heard: Vec<&str> =
+        [1, 3, 4, 5].iter().flat_map(|&call| asked[call].split_whitespace()).collect();
+    assert_eq!(heard, HEAVY.split_whitespace().collect::<Vec<_>>());
+    assert_eq!((spoken.pieces, spoken.codec_steps, spoken.wav.len()), (4, 28, 44 + 4 * 48));
+    model.asked.lock().unwrap().clear();
+    let speech = speaker.read(body(HEAVY, r#","response_format":"pcm""#).as_bytes()).unwrap();
+    let mut written = 0;
+    let streamed = speech
+        .stream(&speech.admit(), &|| false, &mut |bytes| {
+            written += bytes.len();
+            true
+        })
+        .unwrap();
+    assert_eq!((streamed.pieces, streamed.error, written), (4, None, 4 * 48));
+    assert_eq!(texts(&model), asked);
+}
+
+#[test]
+fn text_with_its_own_max_new_tokens_is_one_call_and_never_split() {
+    let model = Model { limit: Some((40, 40)), ..model(Ok(RATE)) };
+    let service = service(Some(table(&model)));
+    let speech =
+        Speaker::of(&service).unwrap().read(body(HEAVY, r#","max_new_tokens":64"#).as_bytes());
+    let refused = Fault::Rejected {
+        status: 400,
+        code: "context_length_exceeded",
+        message: b"106 text tokens, more than the 40 of one call".to_vec(),
+    };
+    assert_eq!(whole_for(&speech.unwrap(), false).map(drop), Err(refused));
+    assert_eq!(texts(&model), [HEAVY]);
+}
+
+/// The request of the model bench's speech tables: 45 tokens cut on purpose
+/// at max_new_tokens 64, streamed as PCM.
+#[test]
+fn a_bench_request_is_spoken_in_one_call_and_returns_its_cut_speech() {
+    let model = Model { speaks: Some(64 / 8), cut: Some(""), ..model(Ok(RATE)) };
+    let service = service(Some(table(&model)));
+    let speaker = Speaker::of(&service).unwrap();
+    let text = "The quick brown fox jumps over the lazy dogs.";
+    let sampling = r#","seed":42,"temperature":0.9,"top_k":50,"response_format":"pcm""#;
+    let bench = body(text, &format!(r#"{sampling},"max_new_tokens":64"#));
+    let mut written = 0;
+    let speech = speaker.read(bench.as_bytes()).unwrap();
+    let streamed = speech
+        .stream(&speech.admit(), &|| false, &mut |bytes| {
+            written += bytes.len();
+            true
+        })
+        .unwrap();
+    assert_eq!((streamed.error, streamed.pieces, written), (None, 1, 48));
+    let asked = model.asked.lock().unwrap().pop().unwrap();
+    assert_eq!((asked.text.as_str(), asked.sampling.max_new_tokens), (text, 64));
+    assert!(!asked.fit_text_to_max_new_tokens && asked.streamed);
+    assert!(model.asked.lock().unwrap().is_empty(), "one call");
+    let speech = speaker.read(body(text, sampling).as_bytes()).unwrap();
+    let streamed = speech.stream(&speech.admit(), &|| false, &mut |_| true).unwrap();
+    assert_eq!(streamed.error, Some("max_new_tokens_reached"), "without it, the default fits");
+    assert_eq!(texts(&model).len(), 2, "the whole text, then its first piece: {:?}", texts(&model));
+}
+
+#[test]
+fn a_piece_that_cannot_be_split_further_is_refused() {
+    let model = Model { limit: Some((0, 5)), ..model(Ok(RATE)) };
+    let service = service(Some(table(&model)));
+    let speech = Speaker::of(&service).unwrap().read(body("hi", "").as_bytes()).unwrap();
+    let refused = Fault::Rejected {
+        status: 400,
+        code: "context_length_exceeded",
+        message: b"1 text tokens, more than the 5 of one call".to_vec(),
+    };
+    assert_eq!(whole_for(&speech, false).map(drop), Err(refused));
+    assert_eq!(texts(&model), ["hi", "h"]);
+}
+
+#[test]
+fn text_that_needs_too_many_pieces_is_refused() {
+    let model = Model { limit: Some((1, 1)), ..model(Ok(RATE)) };
+    let service = service(Some(table(&model)));
+    let text = "word ".repeat(40);
+    let speech = Speaker::of(&service).unwrap().read(body(&text, "").as_bytes()).unwrap();
+    let refused = Fault::Rejected {
+        status: 400,
+        code: "context_length_exceeded",
+        message: b"200 text tokens, more than the 1 of one call".to_vec(),
+    };
+    assert_eq!(whole_for(&speech, false).map(drop), Err(refused));
+    assert_eq!(texts(&model).len(), 1);
+}
+
+#[test]
+fn a_cut_piece_ends_the_request_and_names_the_piece() {
+    let model = Model { limit: Some((40, 40)), cut: Some("eight"), ..model(Ok(RATE)) };
+    let service = service(Some(table(&model)));
+    let speaker = Speaker::of(&service).unwrap();
+    let message = "speech reached max_new_tokens (7 codec steps, 0.0 s) before it ended; piece \
+                   2 of 3 is cut";
+    let cut = Fault::Failed { code: "max_new_tokens_reached", message: message.into() };
+    let speech = speaker.read(body(&HEAVY.replace("##", "eight"), "").as_bytes());
+    assert_eq!(whole_for(&speech.unwrap(), false).map(drop), Err(cut));
+    let asked = texts(&model);
+    assert_eq!(asked.len(), 3, "the whole, then two pieces: {asked:?}");
+    assert!(asked[2].contains("eight"), "{asked:?}");
+}
+
+#[test]
+fn a_request_cancelled_between_pieces_asks_for_no_more() {
+    let model = Model { limit: Some((40, 40)), ..model(Ok(RATE)) };
+    let service = service(Some(table(&model)));
+    let speech = Speaker::of(&service).unwrap().read(body(HEAVY, "").as_bytes()).unwrap();
+    let flight = speech.admit();
+    let spoken = speech.whole(&flight, &|| model.asked.lock().unwrap().len() >= 2);
+    flight.delivered(false);
+    drop(flight);
+    assert_eq!(spoken.map(drop), Err(Fault::Cancelled));
+    assert_eq!(texts(&model).len(), 2);
+    assert_eq!(outcomes(&service), [Some(0.0), Some(0.0), Some(1.0)], "ok, error, cancelled");
+}
+
+#[test]
+fn a_piece_refused_after_audio_went_out_ends_the_stream_with_the_error() {
+    let model = Model { limit: Some((40, 40)), ..model(Ok(RATE)) };
+    let service = service(Some(table(&model)));
+    let members = r#","response_format":"pcm","stream_format":"sse""#;
+    let input = "One two three four five six. Seven eight nine ten. @";
+    let speech = Speaker::of(&service).unwrap().read(body(input, members).as_bytes()).unwrap();
+    let mut written = Vec::new();
+    let streamed = speech
+        .stream(&speech.admit(), &|| false, &mut |bytes| {
+            written.extend_from_slice(bytes);
+            true
+        })
+        .unwrap();
+    let events = String::from_utf8(written).unwrap();
+    assert_eq!((streamed.error, streamed.told), (Some("context_length_exceeded"), true));
+    assert!(events.starts_with("event: speech.audio.delta\n"), "{events}");
+    assert!(events.contains("100 text tokens, more than the 40 of one call"), "{events}");
+    assert!(!events.contains("speech.audio.done"), "{events}");
+    assert_eq!(texts(&model).last().map(String::as_str), Some("@"));
 }

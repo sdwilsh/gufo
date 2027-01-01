@@ -11,6 +11,7 @@ namespace {
 
 using gufo::models::qwen3_tts::ContextMaximum;
 using gufo::models::qwen3_tts::FitText;
+using gufo::models::qwen3_tts::SpeechMaximum;
 using gufo::models::qwen3_tts::TextFit;
 using gufo::models::qwen3_tts::TextFitInput;
 using gufo::models::qwen3_tts::TooLongMessage;
@@ -30,7 +31,8 @@ TextFitInput CustomVoice(std::size_t text_tokens, std::size_t max_new_tokens) {
           .prompt_tokens = kCustomVoicePrompt + text_tokens,
           .prompt_holds_text = true,
           .context = kContext,
-          .max_new_tokens = max_new_tokens};
+          .max_new_tokens = max_new_tokens,
+          .fit_text_to_max_new_tokens = true};
 }
 
 void TestTheContextBoundIsTheMeasuredEdge() {
@@ -42,6 +44,32 @@ void TestTheContextBoundIsTheMeasuredEdge() {
         "3000 text tokens fit max_new_tokens 1085");
   Check(ContextMaximum(CustomVoice(3000, 1086)) < 3000,
         "3000 text tokens do not fit max_new_tokens 1086");
+}
+
+void TestTheSpeechBoundIsEightStepsAToken() {
+  Check(SpeechMaximum(CustomVoice(1, 3000)) == 375, "3000 steps speak 375");
+  Check(FitText(CustomVoice(375, 3000)).fits(), "375 text tokens fit");
+  const TextFit fit = FitText(CustomVoice(376, 3000));
+  Check(!fit.fits() && fit.maximum == 375, "376 do not");
+  Check(FitText(CustomVoice(1, 3900)).maximum == 185,
+        "the context bounds a large max_new_tokens first");
+  const TextFitInput few = CustomVoice(1, 7);
+  Check(FitText(few).maximum == 0, "7 steps speak none");
+  Check(TooLongMessage(few, FitText(few)) ==
+            "Qwen3-TTS max_new_tokens 7 speaks no text; it must be at least 8",
+        "the message names the smallest max_new_tokens: " +
+            TooLongMessage(few, FitText(few)));
+}
+
+void TestWithoutTheSpeechBoundMaxNewTokensOnlyCaps() {
+  TextFitInput capped = CustomVoice(60, 64);
+  capped.fit_text_to_max_new_tokens = false;
+  Check(FitText(capped).fits(), "60 text tokens fit a cap of 64 steps");
+  capped.max_new_tokens = 6;
+  Check(FitText(capped).fits(), "and of 6");
+  TextFitInput over = CustomVoice(1086, 3000);
+  over.fit_text_to_max_new_tokens = false;
+  Check(!FitText(over).fits(), "the context still bounds it");
 }
 
 void TestNoRoomForTextIsZero() {
@@ -63,8 +91,12 @@ void TestAPromptWithoutTheTextBoundsOnlyItself() {
                      .prompt_tokens = 230,
                      .prompt_holds_text = false,
                      .context = kContext,
-                     .max_new_tokens = 3000};
-  Check(FitText(clone).fits(), "its text does not take context positions");
+                     .max_new_tokens = 3000,
+                     .fit_text_to_max_new_tokens = true};
+  Check(ContextMaximum(clone) >= 5000,
+        "its text does not take context positions");
+  Check(FitText(clone).maximum == 375, "only the speech bound limits it");
+  clone.text_tokens = 300;
   clone.max_new_tokens = kContext - 230;
   Check(FitText(clone).fits(), "the prompt and max_new_tokens fill it");
   clone.max_new_tokens += 1;
@@ -81,7 +113,7 @@ void TestTheMessageNamesTheSizes() {
   Check(!fit.fits() && fit.text_tokens == 1086, "1086 tokens do not fit");
   Check(TooLongMessage(input, fit) ==
             "Qwen3-TTS input has 1086 text tokens; one generation takes at "
-            "most 1085 with max_new_tokens 3000 in the 4096-token context",
+            "most 375 with max_new_tokens 3000 in the 4096-token context",
         "the message: " + TooLongMessage(input, fit));
 }
 
@@ -89,6 +121,8 @@ void TestTheMessageNamesTheSizes() {
 
 int main() {
   TestTheContextBoundIsTheMeasuredEdge();
+  TestTheSpeechBoundIsEightStepsAToken();
+  TestWithoutTheSpeechBoundMaxNewTokensOnlyCaps();
   TestNoRoomForTextIsZero();
   TestAPromptWithoutTheTextBoundsOnlyItself();
   TestTheMessageNamesTheSizes();

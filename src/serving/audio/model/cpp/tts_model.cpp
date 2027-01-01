@@ -83,6 +83,7 @@ ext::SynthesisRequest RequestOf(const GufoTtsInput& input) {
   request.reference_text = ServeText(input.reference_text);
   request.speaker_embedding_only = input.speaker_embedding_only;
   request.max_new_tokens = input.sampling.max_new_tokens;
+  request.fit_text_to_max_new_tokens = input.fit_text_to_max_new_tokens;
   request.sampling = {
       .sample = input.sampling.sample,
       .seed = input.sampling.seed,

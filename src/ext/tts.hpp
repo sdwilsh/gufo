@@ -125,6 +125,14 @@ struct SynthesisRequest {
   std::string reference_text;
   bool speaker_embedding_only{false};
   std::size_t max_new_tokens{3000};
+  /// Whether the speech must end within `max_new_tokens`: the runner also
+  /// refuses, with `TtsInputTooLongError`, text that `max_new_tokens` codec
+  /// steps may not finish speaking, so that a caller that speaks long text in
+  /// pieces gets pieces that end. `gufo serve` sets it when the request leaves
+  /// `max_new_tokens` to the server. Otherwise `max_new_tokens` is a cap that
+  /// may cut the speech on purpose. A runner need not apply it to a request
+  /// with `next_text`.
+  bool fit_text_to_max_new_tokens{false};
   TtsSamplingOptions sampling;
   /// Called with newly generated mono audio at the runner's fixed
   /// `SampleRate()`. Returning false cancels generation. Streaming results
@@ -163,9 +171,12 @@ struct SynthesisResult {
 
 /// Thrown by `TtsRunner::Synthesize` when `SynthesisRequest::text` has more
 /// tokens than one generation speaks in the runner's context with the
-/// request's `max_new_tokens`. `maximum()` is the most text tokens such a
-/// generation takes, 0 when the request's other inputs leave room for none.
-/// `gufo serve` answers 400 `context_length_exceeded`. A runner need not throw
+/// request's `max_new_tokens`, or, with `fit_text_to_max_new_tokens`, than
+/// `max_new_tokens` codec steps may finish speaking. `maximum()` is the most
+/// text tokens such a generation takes, 0 when the request's other inputs leave
+/// room for none. With `fit_text_to_max_new_tokens`, `gufo serve` speaks
+/// longer text in pieces that fit, and answers 400 `context_length_exceeded`
+/// when none can; without it, it answers 400 at once. A runner need not throw
 /// it for a request with `next_text`.
 class TtsInputTooLongError : public std::runtime_error {
 public:

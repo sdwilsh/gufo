@@ -408,6 +408,10 @@ pub struct GufoTtsInput {
     pub reference_text: GufoServeBytes,
     pub speaker_embedding_only: bool,
     pub sampling: GufoTtsSampling,
+    /// The speech must end within `max_new_tokens`: the model also refuses
+    /// text that it may not finish speaking. Otherwise `max_new_tokens` is a
+    /// cap that may cut the speech.
+    pub fit_text_to_max_new_tokens: bool,
 }
 
 /// What the model gets when it asks for the next text.

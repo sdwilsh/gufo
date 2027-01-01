@@ -1342,14 +1342,19 @@ private:
             job->FinishTooLong(fit, TooLongMessage(text, fit));
           return !fit.fits();
         };
-        // The prompt build fails on text past the context, so that text is
-        // refused before it, as if the prompt held nothing else.
-        if (!live && job->tokens.input.size() > maximum_context_tokens_ &&
-            refused_as_too_long({.text_tokens = TextTokens(job->tokens),
-                                 .prompt_tokens = job->tokens.input.size(),
-                                 .prompt_holds_text = true,
-                                 .context = maximum_context_tokens_,
-                                 .max_new_tokens = req.max_new_tokens})) {
+        const bool fit = req.fit_text_to_max_new_tokens && !req.next_text;
+        const TextFitInput unbuilt{.text_tokens = TextTokens(job->tokens),
+                                   .prompt_tokens = job->tokens.input.size(),
+                                   .prompt_holds_text = true,
+                                   .context = maximum_context_tokens_,
+                                   .max_new_tokens = req.max_new_tokens,
+                                   .fit_text_to_max_new_tokens = fit};
+        // The prompt build fails on text past the context, and the speech
+        // bound needs no prompt, so either refuses the text before the build.
+        if (!live &&
+            (unbuilt.prompt_tokens > maximum_context_tokens_ ||
+             (fit && unbuilt.text_tokens > SpeechMaximum(unbuilt))) &&
+            refused_as_too_long(unbuilt)) {
           continue;
         }
         if (!(this->*prompt_builder_)(req, job->tokens, &slot.prompt, &err) ||
@@ -1364,7 +1369,8 @@ private:
                  .prompt_tokens = slot.prompt.talker.tokens,
                  .prompt_holds_text = !slot.prompt.prepend_reference_audio,
                  .context = maximum_context_tokens_,
-                 .max_new_tokens = req.max_new_tokens})) {
+                 .max_new_tokens = req.max_new_tokens,
+                 .fit_text_to_max_new_tokens = fit})) {
           continue;
         }
         if (job->Cancelled()) {

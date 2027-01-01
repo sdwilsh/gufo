@@ -62,8 +62,11 @@ fn whole(speaker: Speaker<'_>, speech: &Speech<'_>, call: &Call<'_>) -> Result<A
     let mut details = model(speaker);
     details.extend_from_slice(
         format!(
-            " codec_steps={} audio_ms={} synthesis_ms={}",
-            spoken.codec_steps, spoken.audio_ms, spoken.synthesis_ms
+            "{} codec_steps={} audio_ms={} synthesis_ms={}",
+            pieces(spoken.pieces),
+            spoken.codec_steps,
+            spoken.audio_ms,
+            spoken.synthesis_ms
         )
         .as_bytes(),
     );
@@ -78,6 +81,10 @@ fn whole(speaker: Speaker<'_>, speech: &Speech<'_>, call: &Call<'_>) -> Result<A
         delivered: Some(delivery(&flight)),
         ..Answer::ok(spoken.wav)
     })
+}
+
+fn pieces(count: usize) -> String {
+    if count > 1 { format!(" pieces={count}") } else { String::new() }
 }
 
 fn streamed<'a>(speaker: Speaker<'a>, speech: Speech<'a>, call: &'a Call<'a>) -> Answered<'a> {
@@ -97,8 +104,13 @@ fn streamed<'a>(speaker: Speaker<'a>, speech: Speech<'a>, call: &'a Call<'a>) ->
             })?;
         let mut details = model(speaker);
         details.extend_from_slice(
-            format!(" stream={name} audio_ms={} synthesis_ms={}", end.audio_ms, end.synthesis_ms)
-                .as_bytes(),
+            format!(
+                " stream={name}{} audio_ms={} synthesis_ms={}",
+                pieces(end.pieces),
+                end.audio_ms,
+                end.synthesis_ms
+            )
+            .as_bytes(),
         );
         Ok(Ended { details, error_code: end.error.map(Into::into), error_sent: end.told })
     };

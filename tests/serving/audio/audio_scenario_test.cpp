@@ -898,6 +898,22 @@ void TtsRoutes() {
   post("speech cut at the request's max_new_tokens, pcm", pcm + capped + "}");
   post("speech cut at the request's max_new_tokens, sse",
        pcm + capped + R"(,"stream_format":"sse"})");
+  // As the runner's speech bound, text that max_new_tokens may not finish
+  // speaking is refused when it must fit.
+  runner = [&](const auto& request, const auto& cancelled, auto* result,
+               auto* error) {
+    asked += " max_new_tokens=" + std::to_string(request.max_new_tokens) +
+             " fit=" + std::to_string(request.fit_text_to_max_new_tokens);
+    const std::size_t speaks = request.max_new_tokens / 8;
+    if (request.fit_text_to_max_new_tokens && request.text.size() > speaks)
+      throw ext::TtsInputTooLongError("too long", request.text.size(), speaks);
+    return cut(request, cancelled, result, error);
+  };
+  // The model bench cuts 45 tokens at max_new_tokens 64 on purpose.
+  const std::string bench =
+      R"({"model":"first","input":"The quick brown fox jumps over the lazy dogs.","voice":"plain","seed":42,"response_format":"pcm")";
+  post("the model bench's request", bench + capped + "}");
+  post("the model bench's request without max_new_tokens", bench + "}");
 }
 
 // ---- A running server ----

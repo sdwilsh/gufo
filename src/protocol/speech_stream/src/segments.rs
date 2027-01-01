@@ -3,6 +3,8 @@
 //! decimal point does not split. Splitting is opt-in, because it changes the
 //! future context the model sees.
 
+use std::ops::Range;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Granularity {
     None,
@@ -12,6 +14,9 @@ pub enum Granularity {
 
 const SENTENCE_MARKS: [&str; 4] = ["。", "！", "？", "।"];
 const CLAUSE_MARKS: [&str; 4] = ["，", "；", "：", "،"];
+const LONGEST_MARK: usize = longest(&SENTENCE_MARKS, longest(&CLAUSE_MARKS, 1));
+/// A cut moves at most this fraction of the average piece from its target.
+const REACH_PER_PIECE: usize = 8;
 
 /// Text waiting for a boundary. Each byte is scanned once: only the last two
 /// bytes can still begin a boundary that more text completes (a Latin mark
@@ -51,6 +56,67 @@ impl Segmenter {
         }
         self.scanned = self.pending.len().saturating_sub(2);
         segments
+    }
+}
+
+/// `text` cut into `pieces` consecutive, nonempty ranges of about equal length
+/// that cover it. Each cut is the strongest boundary near its target: the end
+/// of a sentence, else of a clause, else whitespace, else any character. Never
+/// cuts inside a character, so a text of fewer characters has fewer ranges.
+pub fn cut(text: &[u8], pieces: usize) -> Vec<Range<usize>> {
+    let pieces = pieces.max(1);
+    let reach = (text.len() / pieces / REACH_PER_PIECE).max(1);
+    let mut ranges = Vec::with_capacity(pieces);
+    let mut start = 0;
+    for k in 1..pieces {
+        let target = text.len() * k / pieces;
+        let window = target.saturating_sub(reach).max(start + 1)..(target + reach + 1);
+        let best = window
+            .filter(|&at| at < text.len())
+            .filter_map(|at| strength(text, at).map(|strength| (strength, at)))
+            .max_by_key(|&(strength, at)| (strength, std::cmp::Reverse(at.abs_diff(target))));
+        let Some(end) = best.map(|(_, at)| at).or_else(|| next_char(text, target.max(start + 1)))
+        else {
+            break;
+        };
+        ranges.push(start..end);
+        start = end;
+    }
+    ranges.push(start..text.len());
+    ranges
+}
+
+const fn longest(marks: &[&str], mut most: usize) -> usize {
+    let mut i = 0;
+    while i < marks.len() {
+        if marks[i].len() > most {
+            most = marks[i].len();
+        }
+        i += 1;
+    }
+    most
+}
+
+fn next_char(text: &[u8], from: usize) -> Option<usize> {
+    (from..text.len()).find(|&at| strength(text, at).is_some())
+}
+
+/// How good a place `at` is to cut `text`, from a sentence's end (3) down to
+/// any character (0); `None` inside a character.
+fn strength(text: &[u8], at: usize) -> Option<u8> {
+    let ends = |clause| {
+        (at.saturating_sub(LONGEST_MARK)..at).any(|i| boundary(text, i, clause) == Some(at))
+    };
+    if text[at] & 0xc0 == 0x80 {
+        None
+    } else if ends(false) {
+        Some(3)
+    } else if ends(true) {
+        Some(2)
+    } else if text[at].is_ascii_whitespace() {
+        Some(1)
+    } else {
+        Some(0)
     }
 }
 
@@ -135,5 +201,50 @@ mod tests {
         assert_eq!(segmenter.take(Granularity::Sentence, false), [b"Hi.".to_vec()]);
         assert_eq!(segmenter.take(Granularity::Sentence, true), [b" there".to_vec()]);
         assert!(segmenter.take(Granularity::Sentence, true).is_empty());
+    }
+
+    fn pieces(text: &str, count: usize) -> Vec<&str> {
+        cut(text.as_bytes(), count).into_iter().map(|range| &text[range]).collect()
+    }
+
+    #[test]
+    fn a_cut_covers_the_text_in_order_at_character_starts() {
+        let long = TEXT.repeat(40);
+        let texts =
+            ["", "a", TEXT, "中文。日本語、한국어！ मैं ठीक हूँ। 終わり", "🙂🙂🙂", "unbroken", &long];
+        for text in texts {
+            for count in 1..=12 {
+                let ranges = cut(text.as_bytes(), count);
+                assert!(ranges.len() <= count, "{text:?} in {count}: {ranges:?}");
+                assert_eq!(ranges.first().map(|range| range.start), Some(0));
+                assert_eq!(ranges.last().map(|range| range.end), Some(text.len()));
+                assert!(ranges.windows(2).all(|pair| pair[0].end == pair[1].start));
+                assert!(text.is_empty() || ranges.iter().all(|range| !range.is_empty()));
+                assert!(ranges.iter().all(|range| text.is_char_boundary(range.start)));
+                assert_eq!(pieces(text, count).concat(), text);
+            }
+        }
+        assert_eq!(pieces("🙂🙂🙂", 5), ["🙂", "🙂", "🙂"]);
+        assert_eq!(pieces(&long, 4).len(), 4);
+    }
+
+    fn words(marks: &[(usize, &str)]) -> String {
+        let mut text = "word ".repeat(160).into_bytes();
+        for &(at, mark) in marks {
+            text[at..at + mark.len()].copy_from_slice(mark.as_bytes());
+        }
+        String::from_utf8(text).unwrap()
+    }
+
+    #[test]
+    fn a_cut_takes_a_sentence_then_a_clause_then_whitespace_near_its_target() {
+        let halves = |text: &str| pieces(text, 2).first().map(|first| first.len());
+        assert_eq!(halves(&words(&[(363, "."), (383, ",")])), Some(364));
+        assert_eq!(halves(&words(&[(363, "。 ")])), Some(366));
+        assert_eq!(halves(&words(&[(383, ",")])), Some(384));
+        assert_eq!(halves(&words(&[])), Some(399));
+        assert_eq!(halves(&"x".repeat(800)), Some(400));
+        assert_eq!(halves(&"中".repeat(301)), Some(450));
+        assert_eq!(halves(&words(&[(303, ".")])), Some(399));
     }
 }
