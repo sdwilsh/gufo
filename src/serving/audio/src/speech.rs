@@ -222,7 +222,7 @@ fn options(defaults: &GufoTtsSampling) -> Options {
         sample: defaults.sample,
         predictor_sample: defaults.predictor_sample,
         seed: defaults.seed,
-        max_new_tokens: defaults.max_new_tokens,
+        max_new_tokens: None,
         top_k: defaults.top_k,
         predictor_top_k: defaults.predictor_top_k,
         temperature: defaults.temperature,
@@ -233,9 +233,9 @@ fn options(defaults: &GufoTtsSampling) -> Options {
     }
 }
 
-fn sampling(options: &Options) -> GufoTtsSampling {
+fn sampling(options: &Options, defaults: &GufoTtsSampling) -> GufoTtsSampling {
     GufoTtsSampling {
-        max_new_tokens: options.max_new_tokens,
+        max_new_tokens: options.max_new_tokens.unwrap_or(defaults.max_new_tokens),
         sample: options.sample,
         predictor_sample: options.predictor_sample,
         seed: options.seed,
@@ -361,8 +361,15 @@ impl Speech<'_> {
             reference_channels: audio.map_or(0, |audio| audio.channels),
             reference_text: GufoServeBytes::new(reference_text),
             speaker_embedding_only,
-            sampling: sampling(&self.options),
+            sampling: sampling(&self.options, &self.speaker.model.defaults),
         }
+    }
+
+    /// Whether the speech must end within max_new_tokens, as when the request
+    /// leaves it to the server. A request's own max_new_tokens is a cap that
+    /// cuts the speech on purpose.
+    fn fit_text_to_max_new_tokens(&self) -> bool {
+        self.options.max_new_tokens.is_none()
     }
 
     pub fn format(&self) -> Format {
@@ -406,12 +413,13 @@ impl Speech<'_> {
             listener,
             streamed,
             live,
-            failure: Cell::new(None),
+            short: Cell::new(None),
             tally: Tally::default(),
         };
-        let failure = |code: &'static str| match call.failure.take() {
-            Some(Failure::Failed(message)) => Fault::Failed { code, message },
-            Some(failure) => failure.into(),
+        let failure = |code: &'static str| match call.short.take() {
+            Some(Short::Model(Failure::Failed(message))) => Fault::Failed { code, message },
+            Some(Short::Model(failure)) => failure.into(),
+            Some(Short::Cut(message)) => Fault::Failed { code: "max_new_tokens_reached", message },
             None => Fault::Raised,
         };
         let outcome = service.run(&call);
@@ -665,6 +673,8 @@ struct Tally {
     /// final result without samples.
     streamed: AtomicUsize,
     characters: AtomicU64,
+    /// A result that reached max_new_tokens: its codec steps and samples.
+    cut: OnceLock<(usize, usize)>,
 }
 
 impl Tally {
@@ -674,13 +684,18 @@ impl Tally {
     }
 }
 
+enum Short {
+    Model(Failure),
+    Cut(String),
+}
+
 /// One running call of a request.
 struct Running<'c, 'a> {
     speech: &'c Speech<'a>,
     listener: &'c dyn Listener,
     streamed: bool,
     live: bool,
-    failure: Cell<Option<Failure>>,
+    short: Cell<Option<Short>>,
     tally: Tally,
 }
 
@@ -710,13 +725,23 @@ impl Request for Running<'_, '_> {
                 speak(model.context, &raw const input, &raw const events, out)
             })
         });
-        let ok = ended.is_ok();
+        let mut ok = ended.is_ok();
         if let Err(failure) = ended {
             let failed = matches!(failure, Failure::Failed(_) | Failure::TooLong { .. });
-            self.failure.set(Some(failure));
+            self.short.set(Some(Short::Model(failure)));
             if !failed {
                 return Err(Raised);
             }
+        } else if let Some(&(codec_steps, samples)) =
+            self.tally.cut.get().filter(|_| self.speech.fit_text_to_max_new_tokens())
+        {
+            let samples = samples.max(self.tally.streamed.load(Ordering::Acquire));
+            let seconds = samples as f64 / f64::from(self.speech.speaker.service.sample_rate());
+            self.short.set(Some(Short::Cut(format!(
+                "speech reached max_new_tokens ({codec_steps} codec steps, {seconds:.1} s) before \
+                 it ended"
+            ))));
+            ok = false;
         }
         let rate = self.tally.audio.get().map(|&(rate, _)| rate);
         Ok(Report {
@@ -732,7 +757,7 @@ impl Request for Running<'_, '_> {
 
     fn set_error(&self, message: &[u8]) {
         let message = String::from_utf8_lossy(message).into_owned();
-        self.failure.set(Some(Failure::Failed(message)));
+        self.short.set(Some(Short::Model(Failure::Failed(message))));
     }
 }
 
@@ -792,6 +817,9 @@ unsafe extern "C" fn on_result(call: *mut c_void, audio: *const GufoSpeechAudio)
     guard_or((), || {
         // SAFETY: see above.
         let (hearing, audio) = unsafe { (call.cast::<Hearing>().as_ref()?, audio.as_ref()?) };
+        if audio.cut {
+            let _ = hearing.tally.cut.set((audio.codec_steps, audio.sample_count));
+        }
         let _ = hearing.tally.audio.set((audio.sample_rate, audio.sample_count));
         // SAFETY: see above.
         let samples = unsafe { input(audio.samples, audio.sample_count) }?;

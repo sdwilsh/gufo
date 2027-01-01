@@ -50,6 +50,8 @@ struct Model {
     /// Refuses a text of more bytes than the first as too long, with the
     /// second as its maximum. A byte is a token.
     limit: Option<(usize, usize)>,
+    /// Its speech reaches max_new_tokens.
+    cut: bool,
     taking: Duration,
     sample: f32,
 }
@@ -128,6 +130,7 @@ unsafe extern "C" fn speak(
                 sample_count: count,
                 sample_rate,
                 codec_steps: 7,
+                cut: model.cut,
             };
             // SAFETY: as above.
             unsafe { (events.on_result)(events.call, &raw const audio) };
@@ -138,7 +141,14 @@ unsafe extern "C" fn speak(
 }
 
 fn model(answer: Result<u32, (u32, &'static str)>) -> Model {
-    Model { asked: Mutex::default(), answer, limit: None, taking: Duration::ZERO, sample: 0.5 }
+    Model {
+        asked: Mutex::default(),
+        answer,
+        limit: None,
+        cut: false,
+        taking: Duration::ZERO,
+        sample: 0.5,
+    }
 }
 
 /// The table of `model`, which the caller keeps longer than the service.
@@ -646,4 +656,56 @@ fn text_the_model_takes_none_of_is_refused_with_its_measure() {
     let texts: Vec<_> =
         model.asked.lock().unwrap().iter().map(|asked| asked.text.clone()).collect();
     assert_eq!(texts, ["hi", "hi"], "one call each");
+}
+
+#[test]
+fn speech_that_reaches_max_new_tokens_fails_in_every_format() {
+    let model = Model { cut: true, ..model(Ok(RATE)) };
+    let service = service(Some(table(&model)));
+    let speaker = Speaker::of(&service).unwrap();
+    let message = "speech reached max_new_tokens (7 codec steps, 0.0 s) before it ended";
+    let speech = speaker.read(preset_body("it", "").as_bytes()).unwrap();
+    let cut = Fault::Failed { code: "max_new_tokens_reached", message: message.into() };
+    assert_eq!(whole_for(&speech, false).map(drop), Err(cut));
+    let stream = |format: &str| {
+        let speech = speaker.read(preset_body("it", format).as_bytes()).unwrap();
+        let mut written = Vec::new();
+        let streamed = speech
+            .stream(&speech.admit(), &|| false, &mut |bytes| {
+                written.extend_from_slice(bytes);
+                true
+            })
+            .unwrap();
+        (streamed.error, streamed.told, written)
+    };
+    let (error, told, pcm) = stream(r#","response_format":"pcm""#);
+    assert_eq!((error, told, pcm.len()), (Some("max_new_tokens_reached"), false, 48));
+    let (error, told, events) = stream(r#","response_format":"pcm","stream_format":"sse""#);
+    let events = String::from_utf8(events).unwrap();
+    assert_eq!((error, told), (Some("max_new_tokens_reached"), true));
+    assert!(events.contains("speech.audio.delta") && events.contains(message), "{events}");
+    assert!(!events.contains("speech.audio.done"), "{events}");
+    assert_eq!(outcomes(&service), [Some(0.0), Some(3.0), Some(0.0)], "ok, error, cancelled");
+}
+
+#[test]
+fn speech_cut_at_the_requests_own_max_new_tokens_is_returned_in_every_format() {
+    let model = Model { cut: true, ..model(Ok(RATE)) };
+    let service = service(Some(table(&model)));
+    let speaker = Speaker::of(&service).unwrap();
+    let capped = |format: &str| {
+        let body = preset_body("it", &format!(r#","max_new_tokens":64{format}"#));
+        speaker.read(body.as_bytes()).unwrap()
+    };
+    let spoken = whole_for(&capped(""), false).unwrap();
+    assert_eq!((spoken.codec_steps, spoken.wav.len()), (7, 44 + 48));
+    for format in
+        [r#","response_format":"pcm""#, r#","response_format":"pcm","stream_format":"sse""#]
+    {
+        let streamed = stream_for(&capped(format)).unwrap();
+        assert_eq!((streamed.error, streamed.audio_ms), (None, 1), "{format}");
+    }
+    let asked = model.asked.lock().unwrap();
+    assert!(asked.iter().all(|asked| asked.sampling.max_new_tokens == 64), "{asked:?}");
+    assert_eq!(outcomes(&service), [Some(3.0), Some(0.0), Some(0.0)], "ok, error, cancelled");
 }

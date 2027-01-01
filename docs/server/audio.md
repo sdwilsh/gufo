@@ -168,10 +168,13 @@ curl -s http://127.0.0.1:8080/v1/audio/speech -H 'Content-Type: application/json
 | WebSocket | `GET /v1/audio/speech/stream`: text sent in pieces, audio back as it's made |
 
 `input` is at most 16,384 bytes, and `max_new_tokens` at most 8,192 (3,000 by
-default). Only `speed: 1.0` is supported. A stream that fails before its first
-audio gets an error status and body, as WAV does. One that fails later omits
-its last chunk, sends an `error` event over SSE, or ends a WebSocket without
-`audio.done`, so a client can tell the audio is cut.
+default). Without `max_new_tokens`, speech that reaches the default before it
+ends fails with code `max_new_tokens_reached` instead of returning cut audio.
+A request that sets `max_new_tokens` caps its speech on purpose and gets the
+cut audio. Only `speed: 1.0` is supported. A stream that fails before its
+first audio gets an error status and body, as WAV does. One that fails later
+omits its last chunk, sends an `error` event over SSE, or ends a WebSocket
+without `audio.done`, so a client can tell the audio is cut.
 
 `GET /v1/audio/voices` lists the voices. A cloning model can also offer named
 voices registered at startup, so requests don't upload a clip each time:

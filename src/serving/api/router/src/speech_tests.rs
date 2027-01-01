@@ -27,6 +27,7 @@ static OPEN: AtomicUsize = AtomicUsize::new(0);
 static FAILS: AtomicBool = AtomicBool::new(false);
 static FAILS_FIRST: AtomicBool = AtomicBool::new(false);
 static TAKES_NONE: AtomicBool = AtomicBool::new(false);
+static CUTS: AtomicBool = AtomicBool::new(false);
 /// The tests share the model's switches.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -74,6 +75,7 @@ unsafe extern "C" fn speak(
         sample_count: if events.on_audio.is_some() { 0 } else { AUDIO.len() },
         sample_rate: RATE,
         codec_steps: 3,
+        cut: CUTS.load(Ordering::SeqCst),
     };
     // SAFETY: as above.
     unsafe { (events.on_result)(events.call, &raw const audio) };
@@ -164,7 +166,12 @@ fn over_http<R>(test: impl FnOnce(&Server) -> R) -> R {
 }
 
 fn post(server: &Server, input: &str, format: &str) -> (String, String) {
-    let body = format!(r#"{{"model":"tts","input":"{input}","response_format":"{format}"}}"#);
+    post_with(server, input, format, "")
+}
+
+fn post_with(server: &Server, input: &str, format: &str, members: &str) -> (String, String) {
+    let body =
+        format!(r#"{{"model":"tts","input":"{input}","response_format":"{format}"{members}}}"#);
     let length = body.len();
     let mut reply = Vec::new();
     let mut stream = server.send(&format!(
@@ -230,6 +237,47 @@ fn a_stream_that_fails_after_its_audio_reports_it_in_the_stream() {
             "{sse}"
         );
         assert!(!sse.contains("speech.audio.done") && sse.ends_with("0\r\n\r\n"), "{sse}");
+    });
+}
+
+#[test]
+fn speech_that_reaches_max_new_tokens_fails_in_every_format() {
+    let _one = ONE_AT_A_TIME.lock().unwrap();
+    over_http(|server| {
+        CUTS.store(true, Ordering::SeqCst);
+        let [(wav_head, wav), (pcm_head, pcm), (sse_head, sse)] =
+            ["wav", PCM, SSE].map(|format| post(server, "hi", format));
+        CUTS.store(false, Ordering::SeqCst);
+        let message = "speech reached max_new_tokens (3 codec steps, 0.1 s) before it ended";
+        assert!(wav_head.starts_with("HTTP/1.1 500 "), "{wav_head}");
+        assert_eq!(
+            wav,
+            format!(
+                r#"{{"error":{{"message":"{message}","type":"invalid_request_error","code":"max_new_tokens_reached"}}}}"#
+            )
+        );
+        assert!(pcm_head.starts_with("HTTP/1.1 200 ") && sse_head.starts_with("HTTP/1.1 200 "));
+        assert!(!pcm.ends_with("0\r\n\r\n"), "a cut body: {pcm:?}");
+        assert!(sse.contains("event: speech.audio.delta\n"), "{sse}");
+        let error = format!("event: error\ndata: {{\"type\":\"error\",\"message\":\"{message}\"}}");
+        assert!(sse.contains(&error), "{sse}");
+        assert!(!sse.contains("speech.audio.done") && sse.ends_with("0\r\n\r\n"), "{sse}");
+    });
+}
+
+#[test]
+fn speech_cut_at_the_requests_own_max_new_tokens_answers_200_in_every_format() {
+    let _one = ONE_AT_A_TIME.lock().unwrap();
+    over_http(|server| {
+        CUTS.store(true, Ordering::SeqCst);
+        let capped = r#","max_new_tokens":64"#;
+        let [(wav_head, wav), (pcm_head, pcm), (sse_head, sse)] =
+            ["wav", PCM, SSE].map(|format| post_with(server, "hi", format, capped));
+        CUTS.store(false, Ordering::SeqCst);
+        assert!(wav_head.starts_with("HTTP/1.1 200 ") && wav.starts_with("RIFF"), "{wav_head}");
+        assert!(pcm_head.starts_with("HTTP/1.1 200 ") && sse_head.starts_with("HTTP/1.1 200 "));
+        assert!(pcm.ends_with("0\r\n\r\n"), "a whole body: {pcm:?}");
+        assert!(sse.contains("speech.audio.done") && !sse.contains("event: error"), "{sse}");
     });
 }
 

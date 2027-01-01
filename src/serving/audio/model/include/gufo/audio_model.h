@@ -333,6 +333,9 @@ typedef struct GufoSpeechAudio {
   size_t sample_count;
   uint32_t sample_rate;
   size_t codec_steps;
+  /* Generation stopped at max_new_tokens before the model ended the speech:
+   * the audio is cut. */
+  bool cut;
 } GufoSpeechAudio;
 
 /* What one speak call asks and reports. Any thread may call these. */

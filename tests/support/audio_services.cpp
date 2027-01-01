@@ -745,7 +745,8 @@ GufoSpeechEvents SpeechEvents(SpeakCall& call) {
           .sample_rate = audio->sample_rate,
           .code_groups = 1,
           .samples = {audio->samples, audio->samples + audio->sample_count},
-          .codes = std::vector<std::int32_t>(audio->codec_steps)};
+          .codes = std::vector<std::int32_t>(audio->codec_steps),
+          .reached_max_new_tokens = audio->cut};
     });
   };
   return events;

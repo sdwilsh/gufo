@@ -28,7 +28,8 @@ pub struct Options {
     pub sample: bool,
     pub predictor_sample: bool,
     pub seed: u32,
-    pub max_new_tokens: usize,
+    /// The request's own cap on the speech; `None` leaves it to the server.
+    pub max_new_tokens: Option<usize>,
     pub top_k: usize,
     pub predictor_top_k: usize,
     pub temperature: f32,

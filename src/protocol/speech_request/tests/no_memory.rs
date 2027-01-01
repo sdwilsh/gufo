@@ -40,7 +40,6 @@ fn refusal(body: &str) -> Option<&'static str> {
         instructions: Mode::Optional,
     };
     let options = Options {
-        max_new_tokens: 3000,
         temperature: 1.0,
         top_p: 1.0,
         predictor_temperature: 1.0,

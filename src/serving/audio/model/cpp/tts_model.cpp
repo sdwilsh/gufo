@@ -143,7 +143,8 @@ bool SpeakOnce(void* context, const GufoTtsInput* input,
       .sample_count = result.samples.size(),
       .sample_rate = result.sample_rate,
       .codec_steps =
-          result.codes.size() / std::max<std::uint32_t>(1, result.code_groups)};
+          result.codes.size() / std::max<std::uint32_t>(1, result.code_groups),
+      .cut = result.reached_max_new_tokens};
   events->on_result(events->call, &audio);
   return true;
 }

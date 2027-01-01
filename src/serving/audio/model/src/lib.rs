@@ -428,6 +428,9 @@ pub struct GufoSpeechAudio {
     pub sample_count: usize,
     pub sample_rate: u32,
     pub codec_steps: usize,
+    /// Generation stopped at max_new_tokens before the model ended the
+    /// speech: the audio is cut.
+    pub cut: bool,
 }
 
 /// What one speak call asks and reports.

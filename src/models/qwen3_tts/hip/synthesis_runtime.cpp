@@ -1025,7 +1025,7 @@ private:
     return true;
   }
 
-  void FinalizeSlot(ActiveSlot& slot, bool slot0_streaming) {
+  void FinalizeSlot(ActiveSlot& slot, bool slot0_streaming, bool cut) {
     std::string err;
     const bool streaming = static_cast<bool>(slot.job->request->on_audio);
     if (slot.job->Cancelled()) {
@@ -1073,6 +1073,7 @@ private:
       res->code_groups = static_cast<std::uint32_t>(slot.generated.code_groups);
       res->codes.assign(slot.generated.codes.begin(),
                         slot.generated.codes.end());
+      res->reached_max_new_tokens = cut;
       decoder_->ReleaseSlot(slot.slot_idx);
       slot.job->FinishOk();
       return;
@@ -1109,6 +1110,7 @@ private:
       return;
     }
     PopulateResult(slot.generated, std::move(audio), slot.job->result);
+    slot.job->result->reached_max_new_tokens = cut;
     slot.job->FinishOk();
   }
 
@@ -1512,7 +1514,7 @@ private:
           continue;
         }
         if (first_code == eos_id) {
-          FinalizeSlot(slot, slot_streaming[0]);
+          FinalizeSlot(slot, slot_streaming[0], /*cut=*/false);
           release_slot(slot);
           continue;
         }
@@ -1578,7 +1580,7 @@ private:
           }
         }
         if (slot.step + 1 == slot.job->request->max_new_tokens) {
-          FinalizeSlot(slot, slot_streaming[0]);
+          FinalizeSlot(slot, slot_streaming[0], /*cut=*/true);
           release_slot(slot);
           continue;
         }

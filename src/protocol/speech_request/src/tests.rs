@@ -36,7 +36,6 @@ fn base() -> Conditioning<'static> {
 fn defaults() -> Options {
     Options {
         seed: 42,
-        max_new_tokens: 3000,
         top_k: 50,
         predictor_top_k: 50,
         temperature: 0.9,
@@ -127,7 +126,8 @@ fn unsigned_numbers_are_bounded_integers() {
     assert_eq!(field("seed", "1.5"), Err("invalid_seed"));
     assert_eq!(field("seed", "null"), Err("invalid_seed"));
     assert_eq!(field("seed", "\"1\""), Err("invalid_seed"));
-    assert_eq!(field("max_new_tokens", "8192").unwrap().max_new_tokens, 8192);
+    assert_eq!(field("seed", "1").unwrap().max_new_tokens, None);
+    assert_eq!(field("max_new_tokens", "8192").unwrap().max_new_tokens, Some(8192));
     assert_eq!(field("max_new_tokens", "8193"), Err("invalid_max_new_tokens"));
     assert_eq!(field("max_new_tokens", "-0"), Err("invalid_max_new_tokens"));
     assert_eq!(field("top_k", "4294967295").unwrap().top_k, u32::MAX as usize);

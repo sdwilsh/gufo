@@ -72,10 +72,13 @@ pub fn read(root: &Value, options: &mut Options) -> Outcome<()> {
         let message = "Qwen3-TTS currently supports speed 1.0 only";
         return bad_request("invalid_speed", message);
     }
-    let tokens = &mut options.max_new_tokens;
-    if !read_unsigned(root, "max_new_tokens", MAX_NEW_TOKENS, tokens) || *tokens == 0 {
-        let message = "'max_new_tokens' must be between 1 and 8192";
-        return bad_request("invalid_max_new_tokens", message);
+    if root.get("max_new_tokens").is_some() {
+        let mut tokens = 0;
+        if !read_unsigned(root, "max_new_tokens", MAX_NEW_TOKENS, &mut tokens) || tokens == 0 {
+            let message = "'max_new_tokens' must be between 1 and 8192";
+            return bad_request("invalid_max_new_tokens", message);
+        }
+        options.max_new_tokens = Some(tokens);
     }
     let uint32 = u32::MAX as usize;
     let mut seed = options.seed as usize;

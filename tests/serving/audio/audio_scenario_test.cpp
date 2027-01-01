@@ -862,6 +862,12 @@ void TtsRoutes() {
   post("cancelled", R"({"model":"first","input":"Hi","voice":"plain"})",
        [] { return true; });
   post("pcm cancelled", pcm + "}", [] { return true; });
+  const TtsRun cut = [](const auto& request, const auto& cancelled,
+                        auto* result, auto* error) {
+    const bool ok = Say(request, cancelled, result, error);
+    result->reached_max_new_tokens = true;
+    return ok;
+  };
   const std::vector<std::pair<std::string_view, TtsRun>> failures{
       {"a failure", TtsFails("runner failed")},
       {"a failure without a text", TtsFails("")},
@@ -874,15 +880,24 @@ void TtsRoutes() {
        [](const auto&, const auto&, auto*, auto*) -> bool {
          throw std::runtime_error("runner threw");
        }},
-      {"too much text", [](const auto&, const auto&, auto*, auto*) -> bool {
+      {"too much text",
+       [](const auto&, const auto&, auto*, auto*) -> bool {
          throw ext::TtsInputTooLongError("12 text tokens, at most 0", 12, 0);
-       }}};
+       }},
+      {"cut speech", cut}};
   for (const auto& [name, fails] : failures) {
     runner = fails;
     post(name, R"({"model":"first","input":"Hi","voice":"plain"})");
     post(std::string(name) + ", pcm", pcm + "}");
     post(std::string(name) + ", sse", sse);
   }
+  runner = cut;
+  const std::string capped = R"(,"max_new_tokens":64)";
+  post("speech cut at the request's max_new_tokens",
+       R"({"model":"first","input":"Hi","voice":"plain")" + capped + "}");
+  post("speech cut at the request's max_new_tokens, pcm", pcm + capped + "}");
+  post("speech cut at the request's max_new_tokens, sse",
+       pcm + capped + R"(,"stream_format":"sse"})");
 }
 
 // ---- A running server ----

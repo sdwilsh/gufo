@@ -154,6 +154,11 @@ struct SynthesisResult {
   // Frame-major [frames, code_groups].
   std::vector<std::int32_t> codes;
   std::size_t sample_count{0};
+  /// Generation stopped at `SynthesisRequest::max_new_tokens` before the model
+  /// ended the speech, so the audio is cut. `gufo serve` answers such speech
+  /// as an error when the request left `max_new_tokens` to the server, and
+  /// returns it when the request set `max_new_tokens` itself.
+  bool reached_max_new_tokens{false};
 };
 
 /// Thrown by `TtsRunner::Synthesize` when `SynthesisRequest::text` has more
