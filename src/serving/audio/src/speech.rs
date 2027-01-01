@@ -1,5 +1,7 @@
 //! One speech request of the audio API, for the HTTP route and the WebSocket.
 
+mod pieces;
+
 use crate::audio_file::{Audio, Unread, decode_base64_wav};
 use crate::ffi::GufoAudioService;
 use crate::pcm::{self, Refused};
@@ -17,6 +19,7 @@ use gufo_ffi::{guard_or, input};
 use gufo_serve_host::{GufoServeBytes, GufoServeWriteFn};
 use gufo_speech_request::{self as speech_request, Conditioning, Options, Rejection};
 use gufo_speech_stream::Service;
+use pieces::Pieces;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -327,9 +330,10 @@ pub struct Speech<'a> {
 }
 
 impl Speech<'_> {
-    /// The request as the model takes it, which borrows from this one.
-    fn input(&self) -> GufoTtsInput {
-        let Strings { text, speaker, language, instruct, reference_text } = &self.strings;
+    /// The request as the model takes it, with `text` for its text. It
+    /// borrows from this one.
+    fn input(&self, text: &[u8]) -> GufoTtsInput {
+        let Strings { speaker, language, instruct, reference_text, .. } = &self.strings;
         // A preset carries its reference; otherwise it is the body's.
         let (audio, preset) = match &self.reference {
             Reference::None => (None, None),
@@ -673,8 +677,6 @@ struct Tally {
     /// final result without samples.
     streamed: AtomicUsize,
     characters: AtomicU64,
-    /// A result that reached max_new_tokens: its codec steps and samples.
-    cut: OnceLock<(usize, usize)>,
 }
 
 impl Tally {
@@ -704,55 +706,30 @@ impl Request for Running<'_, '_> {
         Ok(self.listener.cancelled())
     }
 
-    #[allow(unsafe_code)]
     fn run(&self) -> Result<Report, Raised> {
-        let Speech { speaker: Speaker { model, .. }, strings, .. } = self.speech;
+        let text = &self.speech.strings.text;
         self.tally.ran.get_or_init(Instant::now);
-        self.tally.add_characters(&strings.text);
-        let hearing = Hearing { listener: self.listener, tally: &self.tally };
-        let events = GufoSpeechEvents {
-            call: (&raw const hearing).cast_mut().cast(),
-            cancelled,
-            on_audio: self.streamed.then_some(on_audio),
-            next_text: self.live.then_some(next_text),
-            on_result,
-        };
-        let input = self.speech.input();
-        let ended = set(model.speak).and_then(|speak| {
-            // SAFETY: the table's own context, which any thread may use; the
-            // input, what it borrows, and the events outlive the call.
-            run(&mut |_| false, |out| unsafe {
-                speak(model.context, &raw const input, &raw const events, out)
-            })
-        });
-        let mut ok = ended.is_ok();
-        if let Err(failure) = ended {
-            let failed = matches!(failure, Failure::Failed(_) | Failure::TooLong { .. });
-            self.short.set(Some(Short::Model(failure)));
-            if !failed {
-                return Err(Raised);
+        self.tally.add_characters(text);
+        let mut pieces = Pieces::whole(text);
+        let mut joined = Joined::default();
+        while let Some(piece) = pieces.pop() {
+            let heard = match self.speak(pieces.text(&piece)) {
+                Ok(heard) => heard,
+                Err(failure) => return self.stop(Short::Model(failure)),
+            };
+            if heard.cut && self.speech.fit_text_to_max_new_tokens() {
+                return self.stop(Short::Cut(self.cut(&heard)));
             }
-        } else if let Some(&(codec_steps, samples)) =
-            self.tally.cut.get().filter(|_| self.speech.fit_text_to_max_new_tokens())
-        {
-            let samples = samples.max(self.tally.streamed.load(Ordering::Acquire));
-            let seconds = samples as f64 / f64::from(self.speech.speaker.service.sample_rate());
-            self.short.set(Some(Short::Cut(format!(
-                "speech reached max_new_tokens ({codec_steps} codec steps, {seconds:.1} s) before \
-                 it ended"
-            ))));
-            ok = false;
+            if heard.no_memory || !joined.add(heard) {
+                return self.stop(Short::Model(Failure::Threw(NO_MEMORY.into())));
+            }
         }
-        let rate = self.tally.audio.get().map(|&(rate, _)| rate);
-        Ok(Report {
-            ok,
-            invalid: false,
-            has_result: rate.is_some(),
-            queue_ms: -1.0,
-            total_ms: 0.0,
-            audio_samples: 0,
-            sample_rate: rate.unwrap_or_default(),
-        })
+        let rate = joined.rate();
+        if let Some(rate) = rate {
+            let _ = self.tally.audio.set((rate, joined.samples.len()));
+            self.listener.on_result(&joined.samples, rate, joined.codec_steps);
+        }
+        Ok(report(true, rate))
     }
 
     fn set_error(&self, message: &[u8]) {
@@ -761,10 +738,110 @@ impl Request for Running<'_, '_> {
     }
 }
 
+impl Running<'_, '_> {
+    #[allow(unsafe_code)]
+    fn speak(&self, text: &[u8]) -> Result<Heard, Failure> {
+        let Speech { speaker: Speaker { model, .. }, .. } = self.speech;
+        let hearing =
+            Hearing { listener: self.listener, tally: &self.tally, heard: Mutex::default() };
+        let events = GufoSpeechEvents {
+            call: (&raw const hearing).cast_mut().cast(),
+            cancelled,
+            on_audio: self.streamed.then_some(on_audio),
+            next_text: self.live.then_some(next_text),
+            on_result,
+        };
+        let input = self.speech.input(text);
+        let streamed = self.tally.streamed.load(Ordering::Acquire);
+        set(model.speak).and_then(|speak| {
+            // SAFETY: the table's own context, which any thread may use; the
+            // input, what it borrows, and the events outlive the call.
+            run(&mut |_| false, |out| unsafe {
+                speak(model.context, &raw const input, &raw const events, out)
+            })
+        })?;
+        let mut heard = hearing.heard.into_inner().unwrap_or_else(PoisonError::into_inner);
+        heard.streamed = self.tally.streamed.load(Ordering::Acquire) - streamed;
+        Ok(heard)
+    }
+
+    /// Why the speech of `heard` is cut.
+    fn cut(&self, heard: &Heard) -> String {
+        let codec_steps = heard.result.map_or(0, |(_, codec_steps)| codec_steps);
+        let samples = heard.samples.len().max(heard.streamed);
+        let seconds = samples as f64 / f64::from(self.speech.speaker.service.sample_rate());
+        format!(
+            "speech reached max_new_tokens ({codec_steps} codec steps, {seconds:.1} s) before it \
+             ended"
+        )
+    }
+
+    fn stop(&self, short: Short) -> Result<Report, Raised> {
+        let raised = matches!(short, Short::Model(Failure::Threw(_) | Failure::Raised));
+        self.short.set(Some(short));
+        if raised { Err(Raised) } else { Ok(report(false, None)) }
+    }
+}
+
+fn report(ok: bool, rate: Option<u32>) -> Report {
+    Report {
+        ok,
+        invalid: false,
+        has_result: rate.is_some(),
+        queue_ms: -1.0,
+        total_ms: 0.0,
+        audio_samples: 0,
+        sample_rate: rate.unwrap_or_default(),
+    }
+}
+
+#[derive(Default)]
+struct Heard {
+    result: Option<(u32, usize)>,
+    samples: Vec<f32>,
+    cut: bool,
+    no_memory: bool,
+    streamed: usize,
+}
+
+#[derive(Default)]
+struct Joined {
+    samples: Vec<f32>,
+    codec_steps: usize,
+    rate: Option<u32>,
+    invalid: bool,
+}
+
+impl Joined {
+    /// Adds what one call gave; `false` when its samples find no memory.
+    fn add(&mut self, heard: Heard) -> bool {
+        let Some((rate, codec_steps)) = heard.result else {
+            self.invalid = true;
+            return true;
+        };
+        self.invalid |= *self.rate.get_or_insert(rate) != rate;
+        self.codec_steps += codec_steps;
+        if self.samples.is_empty() {
+            self.samples = heard.samples;
+            return true;
+        }
+        if self.samples.try_reserve_exact(heard.samples.len()).is_err() {
+            return false;
+        }
+        self.samples.extend_from_slice(&heard.samples);
+        true
+    }
+
+    fn rate(&self) -> Option<u32> {
+        self.rate.filter(|_| !self.invalid)
+    }
+}
+
 /// What the callbacks of a running call reach.
 struct Hearing<'c> {
     listener: &'c dyn Listener,
     tally: &'c Tally,
+    heard: Mutex<Heard>,
 }
 
 // SAFETY (the four callbacks): `call` is the `Hearing` of the running call,
@@ -817,13 +894,16 @@ unsafe extern "C" fn on_result(call: *mut c_void, audio: *const GufoSpeechAudio)
     guard_or((), || {
         // SAFETY: see above.
         let (hearing, audio) = unsafe { (call.cast::<Hearing>().as_ref()?, audio.as_ref()?) };
-        if audio.cut {
-            let _ = hearing.tally.cut.set((audio.codec_steps, audio.sample_count));
-        }
-        let _ = hearing.tally.audio.set((audio.sample_rate, audio.sample_count));
         // SAFETY: see above.
         let samples = unsafe { input(audio.samples, audio.sample_count) }?;
-        hearing.listener.on_result(samples, audio.sample_rate, audio.codec_steps);
+        let mut heard = hearing.heard.lock().unwrap_or_else(PoisonError::into_inner);
+        heard.result = Some((audio.sample_rate, audio.codec_steps));
+        heard.cut = audio.cut;
+        heard.samples.clear();
+        heard.no_memory = heard.samples.try_reserve_exact(samples.len()).is_err();
+        if !heard.no_memory {
+            heard.samples.extend_from_slice(samples);
+        }
         Some(())
     });
 }
