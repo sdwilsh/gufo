@@ -10,7 +10,7 @@ use gufo_audio::{
 };
 use gufo_audio_model::{
     GufoAudioModelFailure, GufoAudioModelOut, GufoSpeechAudio, GufoSpeechEvents, GufoTtsInput,
-    GufoTtsModel, GufoTtsSampling, REFUSED, TtsModel,
+    GufoTtsModel, GufoTtsSampling, REFUSED, TOO_LONG, TtsModel,
 };
 use gufo_ffi::testing::refuse_nth;
 use gufo_serve_host::{GufoServeBytes, ServedNames};
@@ -26,6 +26,7 @@ static OPEN: AtomicUsize = AtomicUsize::new(0);
 /// The model fails after its audio.
 static FAILS: AtomicBool = AtomicBool::new(false);
 static FAILS_FIRST: AtomicBool = AtomicBool::new(false);
+static TAKES_NONE: AtomicBool = AtomicBool::new(false);
 /// The tests share the model's switches.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -43,15 +44,19 @@ unsafe extern "C" fn speak(
 ) -> bool {
     // SAFETY: the route lends both for the call.
     let (events, out) = unsafe { (&*events, &*out) };
-    let failed = || {
-        let message = GufoServeBytes::new(b"busy");
-        let failure = GufoAudioModelFailure { kind: REFUSED, message };
+    let fail = |kind, message: &[u8], tokens, maximum_tokens| {
+        let message = GufoServeBytes::new(message);
+        let failure = GufoAudioModelFailure { kind, message, tokens, maximum_tokens };
         // SAFETY: as above.
         unsafe { (out.failed)(out.out, &raw const failure) };
         false
     };
+    let failed = || fail(REFUSED, b"busy", 0, 0);
     if FAILS_FIRST.load(Ordering::SeqCst) {
         return failed();
+    }
+    if TAKES_NONE.load(Ordering::SeqCst) {
+        return fail(TOO_LONG, TAKES_NO_TEXT.as_bytes(), 2, 0);
     }
     if let Some(on_audio) = events.on_audio {
         for half in AUDIO.chunks(1_000) {
@@ -172,6 +177,7 @@ fn post(server: &Server, input: &str, format: &str) -> (String, String) {
     (head.to_owned(), body.to_owned())
 }
 
+const TAKES_NO_TEXT: &str = "the 2 text tokens leave max_new_tokens 3000 no room";
 const PCM: &str = "pcm";
 const SSE: &str = r#"pcm","stream_format":"sse"#;
 
@@ -186,6 +192,23 @@ fn a_stream_that_fails_before_its_audio_answers_with_the_status() {
             assert!(head.starts_with("HTTP/1.1 500 "), "{head}");
             assert!(head.contains("Content-Type: application/json"), "{head}");
             let error = r#"{"error":{"message":"busy","type":"invalid_request_error","code":"generation_failed"}}"#;
+            assert_eq!(body, error);
+        }
+    });
+}
+
+#[test]
+fn text_the_model_takes_none_of_answers_400_in_every_format() {
+    let _one = ONE_AT_A_TIME.lock().unwrap();
+    over_http(|server| {
+        TAKES_NONE.store(true, Ordering::SeqCst);
+        let replies = ["wav", PCM, SSE].map(|format| post(server, "hi", format));
+        TAKES_NONE.store(false, Ordering::SeqCst);
+        let error = format!(
+            r#"{{"error":{{"message":"{TAKES_NO_TEXT}","type":"invalid_request_error","code":"context_length_exceeded"}}}}"#
+        );
+        for (head, body) in replies {
+            assert!(head.starts_with("HTTP/1.1 400 "), "{head}");
             assert_eq!(body, error);
         }
     });

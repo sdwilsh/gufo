@@ -630,6 +630,18 @@ a runner that throws, sse: 200 OK {Content-Type: text/event-stream} {Cache-Contr
   body: <threw runner threw>
   log:  stream:  code='' sent=0
   asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+too much text: 400 Bad Request
+  body: {"error":{"message":"12 text tokens, at most 0","type":"invalid_request_error","code":"context_length_exceeded"}}
+  log: 
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+too much text, pcm: 200 OK {Content-Type: audio/pcm} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
+  body: <threw answered 400 instead: {"error":{"message":"12 text tokens, at most 0","type":"invalid_request_error","code":"context_length_exceeded"}}>
+  log:  stream:  code='' sent=0
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+too much text, sse: 200 OK {Content-Type: text/event-stream} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
+  body: <threw answered 400 instead: {"error":{"message":"12 text tokens, at most 0","type":"invalid_request_error","code":"context_length_exceeded"}}>
+  log:  stream:  code='' sent=0
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
 === speech server ===
 /health: HTTP/1.1 200 OK {"status":"ok"}
 /v1/models: HTTP/1.1 200 OK {"object":"list","data":[{"id":"qwen3-tts-12hz-1.7b-customvoice","object":"model","created":N,"owned_by":"operator-supplied-qwen","capability":"audio_tts"},{"id":"qwen3-asr-1.7b","object":"model","created":N,"owned_by":"operator-supplied-qwen","capability":"audio_asr"}]}

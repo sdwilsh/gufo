@@ -50,7 +50,7 @@ fn refuse<T>(message: impl Into<Vec<u8>>, code: &'static str) -> Checked<T> {
 /// The message of a runner that failed, unless it raised an exception.
 fn reason(failure: Failure) -> Result<String, Raised> {
     match failure {
-        Failure::Failed(message) => Ok(message),
+        Failure::Failed(message) | Failure::TooLong { message, .. } => Ok(message),
         Failure::Threw(message) => Err(Raised(message.into_bytes())),
         Failure::Raised => Err(Raised(b"unknown server error".to_vec())),
     }

@@ -363,7 +363,9 @@ impl Reader<'_> {
 
 fn reason(failure: Failure) -> String {
     match failure {
-        Failure::Failed(reason) | Failure::Threw(reason) => reason,
+        Failure::Failed(reason)
+        | Failure::TooLong { message: reason, .. }
+        | Failure::Threw(reason) => reason,
         Failure::Raised => "internal error".into(),
     }
 }

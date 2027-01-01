@@ -138,7 +138,7 @@ impl Request for Running<'_, '_> {
         let ended = self.call();
         let ok = ended.is_ok();
         if let Err(failure) = ended {
-            let refused = matches!(failure, Failure::Failed(_));
+            let refused = matches!(failure, Failure::Failed(_) | Failure::TooLong { .. });
             self.failure.set(Some(failure));
             if !refused {
                 return Err(Raised);

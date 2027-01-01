@@ -35,6 +35,8 @@ struct Answer {
     failure.Rethrow();
     if (ok)
       return true;
+    if (kind == GUFO_AUDIO_MODEL_TOO_LONG)
+      throw ext::TtsInputTooLongError(message, tokens, maximum_tokens);
     if (kind != GUFO_AUDIO_MODEL_REFUSED)
       throw std::runtime_error(kind == GUFO_AUDIO_MODEL_THREW
                                    ? message
@@ -47,6 +49,8 @@ struct Answer {
   Piece on_piece;
   GufoAudioModelFailureKind kind{GUFO_AUDIO_MODEL_UNKNOWN};
   std::string message;
+  std::size_t tokens{0};
+  std::size_t maximum_tokens{0};
   std::string text;
   core::ffi::CallbackFailure failure;
   const GufoAudioModelOut out{
@@ -56,6 +60,8 @@ struct Answer {
             core::ffi::Call<Answer>(out, [&](Answer& self) {
               self.kind = failed->kind;
               self.message = ServeText(failed->message);
+              self.tokens = failed->tokens;
+              self.maximum_tokens = failed->maximum_tokens;
             });
           },
       .text =

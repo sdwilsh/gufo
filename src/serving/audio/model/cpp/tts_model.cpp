@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -119,35 +120,54 @@ ext::TtsTextInput NextText(const GufoSpeechEvents& events, std::string* chunk,
   return ext::TtsTextInput::kCancelled;
 }
 
+bool SpeakOnce(void* context, const GufoTtsInput* input,
+               const GufoSpeechEvents* events, std::string* error) {
+  auto request = RequestOf(*input);
+  if (events->on_audio != nullptr)
+    request.on_audio = [events](std::span<const float> samples) {
+      return events->on_audio(events->call, samples.data(), samples.size());
+    };
+  if (events->next_text != nullptr)
+    request.next_text = [events](std::string* chunk,
+                                 std::chrono::milliseconds wait) {
+      return NextText(*events, chunk, wait);
+    };
+  const LentCheck cancelled(
+      [events] { return events->cancelled(events->call); });
+  ext::SynthesisResult result;
+  if (!static_cast<Model*>(context)->runner->Synthesize(
+          request, cancelled.get(), &result, error))
+    return false;
+  const GufoSpeechAudio audio{
+      .samples = result.samples.data(),
+      .sample_count = result.samples.size(),
+      .sample_rate = result.sample_rate,
+      .codec_steps =
+          result.codes.size() / std::max<std::uint32_t>(1, result.code_groups)};
+  events->on_result(events->call, &audio);
+  return true;
+}
+
 bool Speak(void* context, const GufoTtsInput* input,
            const GufoSpeechEvents* events,
            const GufoAudioModelOut* out) noexcept {
-  return ModelCall(out, [&](std::string* error) {
-    auto request = RequestOf(*input);
-    if (events->on_audio != nullptr)
-      request.on_audio = [events](std::span<const float> samples) {
-        return events->on_audio(events->call, samples.data(), samples.size());
-      };
-    if (events->next_text != nullptr)
-      request.next_text = [events](std::string* chunk,
-                                   std::chrono::milliseconds wait) {
-        return NextText(*events, chunk, wait);
-      };
-    const LentCheck cancelled(
-        [events] { return events->cancelled(events->call); });
-    ext::SynthesisResult result;
-    if (!static_cast<Model*>(context)->runner->Synthesize(
-            request, cancelled.get(), &result, error))
-      return false;
-    const GufoSpeechAudio audio{
-        .samples = result.samples.data(),
-        .sample_count = result.samples.size(),
-        .sample_rate = result.sample_rate,
-        .codec_steps = result.codes.size() /
-                       std::max<std::uint32_t>(1, result.code_groups)};
-    events->on_result(events->call, &audio);
-    return true;
+  std::optional<ext::TtsInputTooLongError> too_long;
+  const bool spoke = ModelCall(out, [&](std::string* error) {
+    try {
+      return SpeakOnce(context, input, events, error);
+    } catch (const ext::TtsInputTooLongError& e) {
+      too_long.emplace(e);
+      return true;
+    }
   });
+  if (!too_long)
+    return spoke;
+  const GufoAudioModelFailure failure{.kind = GUFO_AUDIO_MODEL_TOO_LONG,
+                                      .message = ServeBytes(too_long->what()),
+                                      .tokens = too_long->tokens(),
+                                      .maximum_tokens = too_long->maximum()};
+  out->failed(out->out, &failure);
+  return false;
 }
 
 }  // namespace

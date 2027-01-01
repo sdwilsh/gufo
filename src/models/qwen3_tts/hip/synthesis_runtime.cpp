@@ -36,6 +36,7 @@
 #include "src/models/qwen3_tts/prefix_cache.hpp"
 #include "src/models/qwen3_tts/sampling.hpp"
 #include "src/models/qwen3_tts/stream_chunks.hpp"
+#include "src/models/qwen3_tts/text_fit.hpp"
 #include "src/models/qwen3_tts/text_wait.hpp"
 #include "src/models/qwen3_tts/tokenizer.hpp"
 
@@ -600,6 +601,12 @@ private:
     return features;
   }
 
+  [[nodiscard]] static std::size_t TextTokens(const PromptTokens& tokens) {
+    constexpr std::size_t kFrame =
+        kAssistantPrefixTokens + kAssistantSuffixTokens;
+    return tokens.input.size() - std::min(tokens.input.size(), kFrame);
+  }
+
   [[nodiscard]] bool FitsContext(const TalkerPromptOutput& prompt,
                                  std::size_t maximum_new_tokens,
                                  std::string* error) const {
@@ -641,6 +648,7 @@ private:
     // check: the check may read state the caller's audio callback writes.
     std::atomic<bool> cancel_requested{false};
     std::string error;
+    std::optional<TextFit> too_long;
     bool ok{false};
     bool done{false};
     // Live text: the caller's thread appends token IDs that the worker has
@@ -684,6 +692,20 @@ private:
         if (done) {
           return;
         }
+        error = std::move(message);
+        ok = false;
+        done = true;
+      }
+      cv.notify_one();
+    }
+
+    void FinishTooLong(const TextFit& fit, std::string message) {
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (done) {
+          return;
+        }
+        too_long = fit;
         error = std::move(message);
         ok = false;
         done = true;
@@ -944,6 +966,11 @@ private:
       SetError(error, text_error);
       *result = {};
       return false;
+    }
+    if (job->too_long) {
+      *result = {};
+      throw ext::TtsInputTooLongError(job->error, job->too_long->text_tokens,
+                                      job->too_long->maximum);
     }
     if (!job->ok) {
       SetError(error, job->error);
@@ -1306,9 +1333,36 @@ private:
         }
         ActiveSlot slot;
         std::string err;
+        const bool live = job->tokens.dual_track;
+        const auto refused_as_too_long = [&](const TextFitInput& text) {
+          const TextFit fit = FitText(text);
+          if (!fit.fits())
+            job->FinishTooLong(fit, TooLongMessage(text, fit));
+          return !fit.fits();
+        };
+        // The prompt build fails on text past the context, so that text is
+        // refused before it, as if the prompt held nothing else.
+        if (!live && job->tokens.input.size() > maximum_context_tokens_ &&
+            refused_as_too_long({.text_tokens = TextTokens(job->tokens),
+                                 .prompt_tokens = job->tokens.input.size(),
+                                 .prompt_holds_text = true,
+                                 .context = maximum_context_tokens_,
+                                 .max_new_tokens = req.max_new_tokens})) {
+          continue;
+        }
         if (!(this->*prompt_builder_)(req, job->tokens, &slot.prompt, &err) ||
-            !FitsContext(slot.prompt.talker, req.max_new_tokens, &err)) {
+            (live &&
+             !FitsContext(slot.prompt.talker, req.max_new_tokens, &err))) {
           job->FinishError(std::move(err));
+          continue;
+        }
+        if (!live &&
+            refused_as_too_long(
+                {.text_tokens = TextTokens(job->tokens),
+                 .prompt_tokens = slot.prompt.talker.tokens,
+                 .prompt_holds_text = !slot.prompt.prepend_reference_audio,
+                 .context = maximum_context_tokens_,
+                 .max_new_tokens = req.max_new_tokens})) {
           continue;
         }
         if (job->Cancelled()) {

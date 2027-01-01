@@ -7,8 +7,8 @@
 mod call;
 
 pub use call::{
-    Failure, GufoAudioModelFailure, GufoAudioModelFailureKind, GufoAudioModelOut, REFUSED, THREW,
-    run,
+    Failure, Fit, GufoAudioModelFailure, GufoAudioModelFailureKind, GufoAudioModelOut, REFUSED,
+    THREW, TOO_LONG, run,
 };
 use gufo_serve_host::{GufoServeBytes, GufoServeWriteFn};
 use std::ffi::c_void;

@@ -41,7 +41,9 @@ unsafe extern "C" fn transcribe(
         *result = which.cast_mut().cast();
         if !hears {
             let message = GufoServeBytes::new(&TEXT);
-            ((*out).failed)((*out).out, &GufoAudioModelFailure { kind: REFUSED, message });
+            let failure =
+                GufoAudioModelFailure { kind: REFUSED, message, tokens: 0, maximum_tokens: 0 };
+            ((*out).failed)((*out).out, &raw const failure);
         }
         hears
     }

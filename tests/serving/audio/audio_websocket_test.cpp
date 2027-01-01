@@ -876,6 +876,8 @@ TtsServiceOptions::Runner ScriptedLiveSynthesizer() {
         return ended("failed");
       if (text == "throw")
         throw std::runtime_error("scripted throw");
+      if (text == "too long")
+        throw gufo::ext::TtsInputTooLongError("scripted too long", 5000, 0);
       if (text == "early")
         return ended("ended early");
       if (text == "rate") {
@@ -1313,7 +1315,8 @@ void LiveSpeechSequences(std::vector<std::string>* lines) {
     s->Exchange(done, 4);
     s->Close();
   }
-  for (const char* fails : {"fail", "silent fail", "throw", "rate"}) {
+  for (const char* fails :
+       {"fail", "silent fail", "throw", "rate", "too long"}) {
     // Reported while the client sends nothing more.
     auto s = session("tts.dual_" + std::string(fails));
     s->Exchange(text("Hello "), 2);

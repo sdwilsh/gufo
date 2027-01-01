@@ -8,6 +8,7 @@ pub type GufoAudioModelFailureKind = u32;
 
 pub const REFUSED: u32 = 1;
 pub const THREW: u32 = 2;
+pub const TOO_LONG: u32 = 4;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -15,6 +16,9 @@ pub struct GufoAudioModelFailure {
     /// As a raw integer: the caller's value may lie outside the C enum.
     pub kind: GufoAudioModelFailureKind,
     pub message: GufoServeBytes,
+    /// With `TOO_LONG`.
+    pub tokens: usize,
+    pub maximum_tokens: usize,
 }
 
 #[repr(C)]
@@ -26,9 +30,19 @@ pub struct GufoAudioModelOut {
     pub piece: unsafe extern "C" fn(out: *mut c_void, piece: GufoServeBytes) -> bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fit {
+    pub tokens: usize,
+    pub maximum: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
     Failed(String),
+    TooLong {
+        message: String,
+        fit: Fit,
+    },
     /// The runner threw an exception with this message.
     Threw(String),
     /// It raised something without a message.
@@ -76,17 +90,19 @@ unsafe extern "C" fn text(out: *mut c_void, text: GufoServeBytes) {
 unsafe extern "C" fn failed(out: *mut c_void, failure: *const GufoAudioModelFailure) {
     guard_or((), || {
         // SAFETY: as in `piece`, for the failure and its message.
-        let (pending, kind, message) = unsafe {
+        let (pending, failure, message) = unsafe {
             let failure = failure.as_ref()?;
-            (out.cast::<Pending>().as_mut()?, failure.kind, failure.message.get()?)
+            (out.cast::<Pending>().as_mut()?, *failure, failure.message.get()?)
         };
-        let reason = |of: fn(String) -> Failure| match try_lossy(message) {
+        let reason = |of: &dyn Fn(String) -> Failure| match try_lossy(message) {
             Ok(message) => of(message),
             Err(_) => Failure::no_memory(),
         };
-        pending.failure = Some(match kind {
-            REFUSED => reason(Failure::Failed),
-            THREW => reason(Failure::Threw),
+        let fit = Fit { tokens: failure.tokens, maximum: failure.maximum_tokens };
+        pending.failure = Some(match failure.kind {
+            REFUSED => reason(&Failure::Failed),
+            THREW => reason(&Failure::Threw),
+            TOO_LONG => reason(&|message| Failure::TooLong { message, fit }),
             _ => Failure::Raised,
         });
         Some(())
@@ -130,11 +146,12 @@ mod tests {
             }
         }
         let message = GufoServeBytes::new(result);
+        let failure = |kind| GufoAudioModelFailure { kind, message, tokens: 9, maximum_tokens: 5 };
         // SAFETY: as above.
         unsafe {
             match kind {
                 None => (out.text)(out.out, message),
-                Some(kind) => (out.failed)(out.out, &GufoAudioModelFailure { kind, message }),
+                Some(kind) => (out.failed)(out.out, &failure(kind)),
             }
         }
         kind.is_none()
@@ -157,6 +174,8 @@ mod tests {
         let end = |kind| run(&mut |_| true, |out| model(out, &[], b"why \xFF", Some(kind)));
         assert_eq!(end(REFUSED), Err(Failure::Failed("why \u{FFFD}".into())));
         assert_eq!(end(THREW), Err(Failure::Threw("why \u{FFFD}".into())));
+        let fit = Fit { tokens: 9, maximum: 5 };
+        assert_eq!(end(TOO_LONG), Err(Failure::TooLong { message: "why \u{FFFD}".into(), fit }));
         assert_eq!(end(3), Err(Failure::Raised));
         assert_eq!(end(77), Err(Failure::Raised));
         assert_eq!(run(&mut |_| true, |_| false), Err(Failure::Raised), "without a reason");

@@ -941,6 +941,16 @@
 {"case":"tts.dual_rate","dir":"asked","text":"text 'Hello '"}
 {"case":"tts.dual_rate","dir":"asked","text":"text 'rate'"}
 {"case":"tts.dual_rate","dir":"asked","text":"speech ended early"}
+{"case":"tts.dual_too long","dir":"in","text":"{\"type\":\"session.config\",\"voice\":\"ryan\",\"response_format\":\"pcm\",\"stream_audio\":true}"}
+{"case":"tts.dual_too long","dir":"in","text":"{\"type\":\"input.text\",\"text\":\"Hello \"}"}
+{"case":"tts.dual_too long","dir":"out","text":"{\"type\":\"audio.start\",\"utterance_index\":0,\"sentence_index\":0,\"sentence_text\":\"\",\"format\":\"pcm\",\"sample_rate\":24000}"}
+{"case":"tts.dual_too long","dir":"out","binary":"ff1fff1fff1fff1fff1fff1f"}
+{"case":"tts.dual_too long","dir":"in","text":"{\"type\":\"input.text\",\"text\":\"too long\"}"}
+{"case":"tts.dual_too long","dir":"out","text":"{\"type\":\"error\",\"message\":\"scripted too long\"}"}
+{"case":"tts.dual_too long","dir":"close","code":1011}
+{"case":"tts.dual_too long","dir":"asked","text":"speak voice=ryan text='' live=1"}
+{"case":"tts.dual_too long","dir":"asked","text":"text 'Hello '"}
+{"case":"tts.dual_too long","dir":"asked","text":"text 'too long'"}
 {"case":"tts.dual_early_done","dir":"in","text":"{\"type\":\"session.config\",\"voice\":\"ryan\",\"response_format\":\"pcm\",\"stream_audio\":true}"}
 {"case":"tts.dual_early_done","dir":"in","text":"{\"type\":\"input.text\",\"text\":\"Hello \"}"}
 {"case":"tts.dual_early_done","dir":"out","text":"{\"type\":\"audio.start\",\"utterance_index\":0,\"sentence_index\":0,\"sentence_text\":\"\",\"format\":\"pcm\",\"sample_rate\":24000}"}

@@ -81,6 +81,9 @@ impl<'a> Speaking<'a> {
             Ok(()) => return Ok(()),
             Err(Fault::Failed { code, message }) => (code, message),
             Err(Fault::Threw(message)) => ("", message),
+            Err(Fault::Rejected { message, .. }) => {
+                return Err(String::from_utf8_lossy(&message).into_owned());
+            }
             Err(_) => return Err(GENERATION_FAILED.into()),
         };
         Err(if self.invalid.load(Ordering::Acquire) || code == INVALID_AUDIO {

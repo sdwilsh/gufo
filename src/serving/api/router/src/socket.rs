@@ -101,9 +101,9 @@ pub fn realtime<'a>(host: &'a Host, call: &'a Call<'a>) -> Result<Answered<'a>, 
             serve_transcription(transcriber, socket, call.id, &log)
         };
         let served = served.map_err(|failure| match failure {
-            Failure::Failed(reason) | Failure::Threw(reason) => {
-                SocketFailed::Raised(Raised(reason.into_bytes()))
-            }
+            Failure::Failed(reason)
+            | Failure::TooLong { message: reason, .. }
+            | Failure::Threw(reason) => SocketFailed::Raised(Raised(reason.into_bytes())),
             Failure::Raised => SocketFailed::Unknown,
         })?;
         if !served {

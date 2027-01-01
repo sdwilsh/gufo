@@ -873,6 +873,9 @@ void TtsRoutes() {
       {"a runner that throws",
        [](const auto&, const auto&, auto*, auto*) -> bool {
          throw std::runtime_error("runner threw");
+       }},
+      {"too much text", [](const auto&, const auto&, auto*, auto*) -> bool {
+         throw ext::TtsInputTooLongError("12 text tokens, at most 0", 12, 0);
        }}};
   for (const auto& [name, fails] : failures) {
     runner = fails;

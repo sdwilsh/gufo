@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -153,6 +154,26 @@ struct SynthesisResult {
   // Frame-major [frames, code_groups].
   std::vector<std::int32_t> codes;
   std::size_t sample_count{0};
+};
+
+/// Thrown by `TtsRunner::Synthesize` when `SynthesisRequest::text` has more
+/// tokens than one generation speaks in the runner's context with the
+/// request's `max_new_tokens`. `maximum()` is the most text tokens such a
+/// generation takes, 0 when the request's other inputs leave room for none.
+/// `gufo serve` answers 400 `context_length_exceeded`. A runner need not throw
+/// it for a request with `next_text`.
+class TtsInputTooLongError : public std::runtime_error {
+public:
+  TtsInputTooLongError(const std::string& message, std::size_t tokens,
+                       std::size_t maximum)
+      : std::runtime_error(message), tokens_(tokens), maximum_(maximum) {}
+
+  [[nodiscard]] std::size_t tokens() const noexcept { return tokens_; }
+  [[nodiscard]] std::size_t maximum() const noexcept { return maximum_; }
+
+private:
+  std::size_t tokens_;
+  std::size_t maximum_;
 };
 
 /// Polled while a call works; true asks it to stop. It is valid until that call

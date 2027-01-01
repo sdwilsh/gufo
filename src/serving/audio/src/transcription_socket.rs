@@ -25,7 +25,9 @@ const RATE: u32 = 24_000;
 /// A failure of the model as the protocol tells it.
 fn told(failure: callback::Failure) -> Failure {
     match failure {
-        callback::Failure::Failed(reason) => Failure::Failed(reason),
+        callback::Failure::Failed(reason) | callback::Failure::TooLong { message: reason, .. } => {
+            Failure::Failed(reason)
+        }
         callback::Failure::Threw(reason) => Failure::Threw(reason),
         callback::Failure::Raised => Failure::Raised,
     }

@@ -76,6 +76,11 @@ impl From<Failure> for Fault {
     fn from(failure: Failure) -> Self {
         match failure {
             Failure::Failed(message) => Self::Failed { code: "generation_failed", message },
+            Failure::TooLong { message, .. } => Self::Rejected {
+                status: 400,
+                code: "context_length_exceeded",
+                message: message.into_bytes(),
+            },
             Failure::Threw(message) => Self::Threw(message),
             Failure::Raised => Self::Raised,
         }
@@ -707,7 +712,7 @@ impl Request for Running<'_, '_> {
         });
         let ok = ended.is_ok();
         if let Err(failure) = ended {
-            let failed = matches!(failure, Failure::Failed(_));
+            let failed = matches!(failure, Failure::Failed(_) | Failure::TooLong { .. });
             self.failure.set(Some(failure));
             if !failed {
                 return Err(Raised);

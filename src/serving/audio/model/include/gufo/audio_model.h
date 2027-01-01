@@ -28,12 +28,18 @@ typedef enum GufoAudioModelFailureKind {
   /* An exception with its message, and one without. */
   GUFO_AUDIO_MODEL_THREW = 2,
   GUFO_AUDIO_MODEL_UNKNOWN = 3,
+  /* The input has more text than one call takes. */
+  GUFO_AUDIO_MODEL_TOO_LONG = 4,
 } GufoAudioModelFailureKind;
 
 /* Valid during the callback that gets it. */
 typedef struct GufoAudioModelFailure {
   GufoAudioModelFailureKind kind;
   GufoServeBytes message;
+  /* With GUFO_AUDIO_MODEL_TOO_LONG, the tokens of the text and the most that
+   * one call takes, 0 when it takes none; 0 otherwise. */
+  size_t tokens;
+  size_t maximum_tokens;
 } GufoAudioModelFailure;
 
 /* Receives what a call gives, during that call only. */

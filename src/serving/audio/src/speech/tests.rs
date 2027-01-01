@@ -3,7 +3,9 @@
 use super::*;
 use crate::synthesis::{SynthesisRunner, Variant};
 use crate::voices::Presets;
-use gufo_audio_model::{GufoAudioModelFailure, GufoAudioModelOut, GufoTtsModel, REFUSED, THREW};
+use gufo_audio_model::{
+    GufoAudioModelFailure, GufoAudioModelOut, GufoTtsModel, REFUSED, THREW, TOO_LONG,
+};
 use gufo_serve_host::ServedNames;
 use std::sync::Arc;
 
@@ -45,6 +47,9 @@ struct Model {
     asked: Mutex<Vec<Asked>>,
     /// The rate it answers with, or its failure.
     answer: Result<u32, (u32, &'static str)>,
+    /// Refuses a text of more bytes than the first as too long, with the
+    /// second as its maximum. A byte is a token.
+    limit: Option<(usize, usize)>,
     taking: Duration,
     sample: f32,
 }
@@ -76,8 +81,17 @@ unsafe extern "C" fn speak(
         {}
         live
     });
+    let asked = text(request.text).unwrap();
+    let fail = |kind, message: &str, tokens, maximum_tokens| {
+        let message = GufoServeBytes::new(message.as_bytes());
+        let failure = GufoAudioModelFailure { kind, message, tokens, maximum_tokens };
+        // SAFETY: as above.
+        unsafe { (out.failed)(out.out, &raw const failure) };
+        false
+    };
+    let refused = model.limit.filter(|&(longest, _)| asked.len() > longest);
     model.asked.lock().unwrap().push(Asked {
-        text: text(request.text).unwrap(),
+        text: asked,
         speaker: text(request.speaker).unwrap(),
         language: text(request.language).unwrap(),
         instruct: text(request.instruct).unwrap(),
@@ -94,6 +108,11 @@ unsafe extern "C" fn speak(
         live,
     });
     std::thread::sleep(model.taking);
+    if let Some((_, maximum)) = refused {
+        let tokens = model.asked.lock().unwrap().last().unwrap().text.len();
+        let message = format!("{tokens} text tokens, more than the {maximum} of one call");
+        return fail(TOO_LONG, &message, tokens, maximum);
+    }
     match model.answer {
         Ok(sample_rate) => {
             let samples = [model.sample; 24];
@@ -114,17 +133,12 @@ unsafe extern "C" fn speak(
             unsafe { (events.on_result)(events.call, &raw const audio) };
             true
         }
-        Err((kind, message)) => {
-            let message = GufoServeBytes::new(message.as_bytes());
-            // SAFETY: as above.
-            unsafe { (out.failed)(out.out, &GufoAudioModelFailure { kind, message }) };
-            false
-        }
+        Err((kind, message)) => fail(kind, message, 0, 0),
     }
 }
 
 fn model(answer: Result<u32, (u32, &'static str)>) -> Model {
-    Model { asked: Mutex::default(), answer, taking: Duration::ZERO, sample: 0.5 }
+    Model { asked: Mutex::default(), answer, limit: None, taking: Duration::ZERO, sample: 0.5 }
 }
 
 /// The table of `model`, which the caller keeps longer than the service.
@@ -613,4 +627,23 @@ fn a_stream_that_fails_before_its_first_audio_gives_back_its_fault() {
     let failed = Fault::Failed { code: "generation_failed", message: "busy".into() };
     assert_eq!(end(false), (Err(failed), 0));
     assert_eq!(end(true), (Err(Fault::Cancelled), 0));
+}
+
+#[test]
+fn text_the_model_takes_none_of_is_refused_with_its_measure() {
+    let model = Model { limit: Some((0, 0)), ..model(Ok(RATE)) };
+    let service = service(Some(table(&model)));
+    let speaker = Speaker::of(&service).unwrap();
+    let refused = Fault::Rejected {
+        status: 400,
+        code: "context_length_exceeded",
+        message: b"2 text tokens, more than the 0 of one call".to_vec(),
+    };
+    let speech = speaker.read(preset_body("it", "").as_bytes()).unwrap();
+    assert_eq!(whole_for(&speech, false).map(drop), Err(refused.clone()));
+    let body = preset_body("it", r#","response_format":"pcm""#);
+    assert_eq!(stream_for(&speaker.read(body.as_bytes()).unwrap()).map(drop), Err(refused));
+    let texts: Vec<_> =
+        model.asked.lock().unwrap().iter().map(|asked| asked.text.clone()).collect();
+    assert_eq!(texts, ["hi", "hi"], "one call each");
 }
